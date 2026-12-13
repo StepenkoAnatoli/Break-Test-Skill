@@ -1,0 +1,31 @@
+name: STE writing check
+
+# Warns about writing that breaks Simplified Technical English (ASD-STE100)
+# rules in the instruction files. Warnings only: this job never fails.
+
+on:
+  pull_request:
+    paths:
+      - "SKILL.md"
+      - "QUICKSTART.md"
+      - "tools/ste_check.py"
+  push:
+    branches: [main]
+    paths:
+      - "SKILL.md"
+      - "QUICKSTART.md"
+      - "tools/ste_check.py"
+
+permissions:
+  contents: read
+
+jobs:
+  ste:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check instruction files
+        run: python3 tools/ste_check.py SKILL.md QUICKSTART.md

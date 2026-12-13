@@ -5,143 +5,201 @@ description: Adversarially probe a project for realistic build and test failures
 
 ## Compatibility
 
-Any coding agent with shell and file access. No vendor-specific tools are assumed. Git is required for the default workflow; a non-git fallback is described.
+Any coding agent with shell and file access can use this skill. The skill does not assume vendor-specific tools. The default workflow needs Git. Section 0 gives a fallback for a project without Git.
 
 # Break Test
 
 ## Purpose
 
-Identify the realistic ways this project's build or test suite can fail, demonstrate each failure with a reproducible command, and apply the smallest fix that removes it. A fix is retained only if it removes the demonstrated failure and leaves the build and tests at least as healthy as the recorded baseline. Everything that cannot be fixed under those conditions is reported as a risk.
+Find the realistic ways that this project's build or test suite can fail. Show each failure with a command that reproduces it. Then apply the smallest fix that removes the failure.
 
-This procedure deliberately breaks things while guaranteeing that nothing is left broken. The isolation steps in section 0 are what make both possible; complete them before any probe or fix.
+Retain a fix only when both of these are true:
+
+- The fix removes the demonstrated failure.
+- The build and tests are at least as healthy as the recorded baseline.
+
+Report each failure that you cannot fix under these conditions as a risk.
+
+This procedure breaks things on purpose, but it must not leave anything broken. The isolation steps in section 0 make both possible. Complete them before you start a probe or a fix.
 
 ## Principles
 
-1. **Reproduce before reporting.** A failure counts only after it has been reproduced with a command whose output you observed. A problem suspected from reading code is a risk marked unverified, never a finding.
-2. **Never damage the user's work.** Probes and fix attempts run in an isolated copy. The user's checkout, uncommitted changes, and environment outside the project are never modified except by the fix commits described in section 0.
-3. **Minimal change.** Each fix is the smallest edit that removes the root cause. No new dependencies, refactors, or behaviour changes without the user's decision.
-4. **Verified means both checks passed.** A fix is verified only when the repro passes and the gate shows no new failures against the baseline. A green gate alone proves nothing was broken, not that anything was fixed.
-5. **Report exactly what was done.** See Reporting standards. The report must not claim more coverage, more certainty, or more success than the evidence supports.
+1. **Reproduce before you report.** A failure is a finding only after you reproduce it with a command and see its output. If you only suspect a problem from the code, record it as an unverified risk, not as a finding.
+2. **Do not damage the user's work.** Run probes and fix attempts in an isolated copy. Do not change the user's checkout, uncommitted changes, or environment outside the project. The only exception is the fix commits that section 0 describes.
+3. **Make the minimal change.** Each fix is the smallest edit that removes the root cause. Do not add dependencies, refactor code, or change behaviour unless the user decides to.
+4. **A fix is verified only when both checks pass.** The repro must pass. The gate must show no new failures against the baseline. A green gate alone shows only that you broke nothing. It does not show that you fixed something.
+5. **Report exactly what you did.** Follow the Reporting standards section. Do not claim more coverage, more certainty, or more success than the evidence supports.
 
 ## Definitions
 
-- **Gate:** the set of commands that must pass for a change to be retained, normally install, build, typecheck/lint, and tests.
-- **Fast gate:** a subset of the gate (build plus the tests covering the touched area) used per fix when the full gate is slow.
-- **Baseline:** the gate's results on the untouched code, recorded before any change.
-- **Probe:** a controlled attempt to trigger a specific class of failure.
-- **Finding:** a reproduced failure with a recorded repro command, root cause, severity, and likelihood.
+Use these terms with these meanings only. Do not use synonyms for them.
+
+- **Gate:** the set of commands that must pass before you retain a change. Usually these are install, build, typecheck or lint, and tests.
+- **Fast gate:** a subset of the gate: the build and the tests for the changed area. Use it for each fix when the full gate is slow.
+- **Baseline:** the gate's results on the untouched code. Record it before you make a change.
+- **Probe:** a controlled attempt to cause one specific type of failure.
+- **Repro:** the command that reproduces a failure.
+- **Finding:** a reproduced failure. A finding has a repro, a root cause, a severity, and a likelihood.
+- **Retain:** keep a fix as a commit. The opposite is **revert**.
 
 ## Confirmation required
 
-Ask the user and wait for an answer before:
+Ask the user and wait for an answer before you do any of these:
 
-- Any probe that could reach real external services: deployments, package publishing, production databases, paid APIs, email or messaging. If unsetting an environment variable could make the code fall back to a production URL or real credentials, do not run the probe; record it as a finding.
-- Any fix that requires a decision the user should own (section 4, step 2).
-- Any single probe expected to run longer than approximately 15 minutes.
-- Working on a project that is not under version control.
+- Run a probe that can reach real external services. Examples: deployments, package publishing, production databases, paid APIs, email, or messaging. If an unset environment variable can make the code use a production URL or real credentials, do not run the probe. Record it as a finding.
+- Apply a fix that needs a decision from the user (section 4, step 2).
+- Run one probe that you expect to take more than approximately 15 minutes.
+- Work on a project that is not under version control.
 
 ## Procedure
 
 ### 0. Isolate the work
 
-Isolation serves two purposes: probes must not affect the user's work, and every retained fix must be individually reviewable and revertible. Choose the setup that satisfies both in the current environment.
+Isolation has two purposes:
 
-1. Run `git status`. Inform the user that uncommitted changes are excluded from testing and ask whether they want to commit first.
-2. **Default setup:** perform all work in a separate git worktree on a new branch: `git worktree add ../<repo>-break-test -b break-test/<YYYY-MM-DD>`. Commit each retained fix there as its own commit. The user's checkout is not modified.
-3. **Pinned-branch setup:** if the environment restricts the session to a single branch or does not permit new branches, run every probe and fix attempt in a temporary clone. Apply each fix that passed there to the current branch as its own commit with a message naming the finding. Do not squash fixes. Before reporting, run the full gate again in the real checkout, because a fix can behave differently in the clone and in the checkout; if it fails there, revert that commit.
-4. A worktree or clone lacks local-only files (`.env`, credentials, build output, installed dependencies). If the gate cannot run without them, record that as a clean-checkout finding. Copy such files in only with the user's confirmation and never commit them.
-5. Run probes that deliberately corrupt state (lockfiles, caches, generated files) in a separate throwaway clone, or restore your worktree or clone with `git reset --hard && git clean -fd` before continuing. These commands are acceptable in your own worktree or clone and never in the user's checkout.
-6. Do not modify anything outside the project: no global installs, no changes to shell profiles, `~/.npmrc`, global git configuration, system permissions, or network settings, and no clearing of shared caches. Simulate conditions per command instead: inline environment variables, a temporary cache directory, offline flags, `ulimit` in a subshell. If a probe requires a tool the project does not have (for example a random-order test plugin), install it only in the throwaway environment, never in the project's manifest.
-7. **No version control:** with the user's confirmation, copy the project to a temporary directory and initialise a git repository there so the rest of the procedure applies. Deliver fixes as a patch file rather than commits.
+- Probes must not affect the user's work.
+- The user must be able to review and revert each retained fix separately.
+
+Choose the setup that achieves both purposes in the current environment.
+
+1. Run `git status`. Tell the user that the test excludes uncommitted changes. Ask whether they want to commit first.
+2. **Default setup:** do all work in a separate Git worktree on a new branch: `git worktree add ../<repo>-break-test -b break-test/<YYYY-MM-DD>`. Commit each retained fix there as its own commit. Do not change the user's checkout.
+3. **Pinned-branch setup:** use this setup if the environment limits the session to one branch or does not let you create branches.
+   - Run every probe and fix attempt in a temporary clone.
+   - Apply each fix that passed in the clone to the current branch. Make each fix its own commit, with a message that names the finding. Do not squash fixes.
+   - Before you report, run the full gate again in the real checkout. A fix can behave differently in the clone and in the checkout.
+   - If the full gate fails in the checkout, revert that commit.
+4. A worktree or clone does not contain local-only files, such as `.env`, credentials, build output, and installed dependencies. If the gate cannot run without them, record a clean-checkout finding. Copy these files in only when the user confirms. Never commit them.
+5. Some probes corrupt state on purpose, for example lockfiles, caches, or generated files. Run these probes in a separate throwaway clone. Or, after the probe, restore your worktree or clone with `git reset --hard && git clean -fd`. You can use these commands in your own worktree or clone. Never use them in the user's checkout.
+6. Do not change anything outside the project:
+   - Do not install tools globally.
+   - Do not change shell profiles, `~/.npmrc`, global Git configuration, system permissions, or network settings.
+   - Do not clear shared caches.
+
+   Instead, set conditions for one command at a time. Use inline environment variables, a temporary cache directory, offline flags, or `ulimit` in a subshell. If a probe needs a tool that the project does not have, install the tool only in the throwaway environment. An example is a random-order test plugin. Never add the tool to the project's manifest.
+7. **No version control:** get the user's confirmation first. Then copy the project to a temporary directory and initialise a Git repository there, so that the rest of the procedure applies. Deliver fixes as a patch file, not as commits.
 
 ### 1. Map the build
 
-Record the following before probing:
+Before you start to probe, record these items:
 
-- Build system, package manager, and declared toolchain versions (`.nvmrc`, `engines`, `.python-version`, `go.mod`, `rust-toolchain`, Dockerfile base images), together with the versions CI actually uses.
-- Exact commands for install, build, typecheck/lint, code generation or formatting checks, and each test tier. Prefer the CI configuration over the README as the source of truth, and record any drift between them as a finding. In a monorepo, record per-package commands and whether the root command covers all packages.
-- Services the tests depend on (databases, caches, containers, emulators) and whether the suite can run without them.
-- Approximate duration of the full suite.
+- The build system, the package manager, and the declared toolchain versions (`.nvmrc`, `engines`, `.python-version`, `go.mod`, `rust-toolchain`, Dockerfile base images). Also record the versions that CI uses.
+- The exact commands for install, build, typecheck or lint, code generation or format checks, and each test tier.
+  - Use the CI configuration as the source of truth, not the README.
+  - If the CI configuration and the README are different, record a finding.
+  - In a monorepo, record the commands for each package. Record whether the root command covers all packages.
+- The services that the tests use (databases, caches, containers, emulators). Record whether the suite can run without them.
+- The approximate duration of the full suite.
 
-Define the gate from these commands. Tests alone are insufficient because a change can pass the tests and still break the build or the type checker. If the full gate exceeds approximately 10 minutes, also define a fast gate for per-fix checks, and run the full gate at checkpoints and at the end.
+Define the gate from these commands. Tests alone are not sufficient. A change can pass the tests and still break the build or the type checker.
+
+If the full gate takes more than approximately 10 minutes, also define a fast gate. Use the fast gate to check each fix. Run the full gate at checkpoints and at the end.
 
 ### 2. Record the baseline
 
-Run the full gate on the untouched code three times and record pass/fail per test. Every later retain-or-revert decision is a comparison against this record.
+Run the full gate on the untouched code three times. Record the result (pass or fail) of each test. You compare each later retain-or-revert decision against this record.
 
-- **Stable and green:** retain a fix only if the gate remains green.
-- **Consistent failures:** record them as findings. Retain a fix only if it introduces no failures beyond the baseline; otherwise every fix would be reverted for a cause it did not introduce.
-- **Intermittent failures:** record them as findings with the observed failure rate. When such a test fails after a fix, rerun up to twice before attributing the failure to the fix.
-- **Gate cannot run (install or build broken):** this is the primary finding. Report it and ask the user how to proceed, since no fix can be verified until it is resolved.
+- **Stable and green:** retain a fix only if the gate stays green.
+- **Consistent failures:** record them as findings. Retain a fix only if it adds no failures to the baseline. If you do not use this rule, you will revert every fix for a failure that the fix did not cause.
+- **Intermittent failures:** record them as findings, with the failure rate that you observed. If such a test fails after a fix, run it again up to two times before you decide that the fix caused the failure.
+- **The gate cannot run (install or build is broken):** this is the primary finding. Report it and ask the user how to continue. You cannot verify a fix until this failure is resolved.
 
 ### 3. Probe
 
-Work through the list in order; it is ordered approximately by how often each cause breaks real builds. Skip what does not apply and record each skip with its reason. Use the commands appropriate to the project's ecosystem; those in parentheses are examples. Record the exact command for every probe, including probes that found nothing, so the user can rerun them.
+Do the probes in the order of this list. The list starts with the causes that break real builds most frequently.
 
-1. **Clean checkout.** Fresh clone, empty caches, build and test. Detects uncommitted files the build depends on, gitignored generated files, and reliance on cached artifacts.
-2. **Lockfile and install integrity.** Strict install from the lockfile (`npm ci`, `pnpm install --frozen-lockfile`, `uv sync --locked`, fresh virtualenv with `pip install --require-hashes`, `cargo build --locked`, `go mod verify` and `go mod tidy -diff`). Detects lockfiles out of sync with manifests, unpinned ranges, missing hashes.
-3. **Generated code and formatting.** Rerun every code generation and formatting step the project defines, then `git diff --exit-code`. Detects committed output that has drifted from its source, a frequent CI-only failure.
-4. **Toolchain versions.** Compare declared, CI, and local versions. If another supported version is available locally, build with it. Detects unpinned toolchains and code that works on a single minor version only.
-5. **Environment variables and configuration.** Enumerate every environment variable and configuration value the build and tests read. Run with each required value unset, then empty, inline and per command, subject to the confirmation rules above. Detects crashes without a clear message, silent defaults, and tests that require secrets.
-6. **Test isolation and order.** Run tests in random order and individually (`pytest -p randomly`, `jest --randomize`, `go test -shuffle=on`, `rspec --order random`). Detects shared state, leftover files or database rows, and leaking global mocks.
-7. **Flakiness and races.** Repeat the suite or suspect tests many times (`go test -race -count=20`, `pytest --count=20`, or a shell loop), and in parallel where the runner supports it. Detects timing assertions, sleeps, unawaited asynchronous work, fixed ports.
-8. **Locale, timezone, platform.** Run with a timezone far from UTC (`TZ=Pacific/Kiritimati`, `TZ=America/St_Johns`), with `LANG=C`, and with a non-English locale. Search for hardcoded path separators, imports whose case does not match the filename, line-ending assumptions, and shell-specific scripts.
-9. **Network and registry.** Install offline against an empty temporary cache to determine what requires network access. Search for build-time downloads: postinstall scripts, `curl` in Makefiles, unpinned container tags, `latest`.
-10. **Permissions and filesystem.** Executable bits on committed scripts, writes to absolute or read-only paths, temporary files that are not cleaned up, very long paths.
-11. **Resource limits.** Constrain workers and memory where the runner supports it (`--maxWorkers=1`, `NODE_OPTIONS=--max-old-space-size=512`, `ulimit -n 256` in a subshell). Detects tests that pass only on large machines. Never run anything that could hang or exhaust the host.
-12. **Dependency health.** The ecosystem's audit tool for known-vulnerable or deprecated packages, duplicate or conflicting versions, circular imports. Normally report-only (section 4, step 2).
+- If a probe does not apply, skip it. Record the skip and the reason.
+- Use the commands for the project's ecosystem. The commands in parentheses are examples.
+- Record the exact command for each probe, also for probes that found nothing. The user can then run them again.
 
-Stop when the list is complete. Do not describe the search as exhaustive; the report's *Not probed* section records where it was not.
+1. **Clean checkout.** Make a fresh clone. Empty the caches. Build and test. This probe finds uncommitted files that the build needs, generated files that Git ignores, and dependence on cached artifacts.
+2. **Lockfile and install integrity.** Do a strict install from the lockfile (`npm ci`, `pnpm install --frozen-lockfile`, `uv sync --locked`, a fresh virtualenv with `pip install --require-hashes`, `cargo build --locked`, `go mod verify` and `go mod tidy -diff`). This probe finds lockfiles that do not match their manifests, unpinned version ranges, and missing hashes.
+3. **Generated code and formatting.** Run each code generation and format step that the project defines again. Then run `git diff --exit-code`. This probe finds committed output that no longer matches its source. This failure frequently occurs only in CI.
+4. **Toolchain versions.** Compare the declared, CI, and local versions. If another supported version is available locally, build with it. This probe finds unpinned toolchains and code that works on only one minor version.
+5. **Environment variables and configuration.** List each environment variable and configuration value that the build and tests read. Run with each required value unset, and then with each value empty. Set the values inline, for one command at a time. Obey the confirmation rules above. This probe finds crashes without a clear message, silent defaults, and tests that need secrets.
+6. **Test isolation and order.** Run the tests in random order, and run them one at a time (`pytest -p randomly`, `jest --randomize`, `go test -shuffle=on`, `rspec --order random`). This probe finds shared state, files or database rows that tests leave behind, and global mocks that leak between tests.
+7. **Flakiness and races.** Run the suite, or the suspect tests, many times (`go test -race -count=20`, `pytest --count=20`, or a shell loop). Also run them in parallel if the runner supports it. This probe finds timing assertions, sleeps, asynchronous work that is not awaited, and fixed ports.
+8. **Locale, timezone, platform.** Run with a timezone far from UTC (`TZ=Pacific/Kiritimati`, `TZ=America/St_Johns`), with `LANG=C`, and with a non-English locale. Search for hardcoded path separators, imports whose case is different from the filename, assumptions about line endings, and scripts that need one specific shell.
+9. **Network and registry.** Install offline with an empty temporary cache, to find what needs network access. Search for downloads during the build: postinstall scripts, `curl` in Makefiles, unpinned container tags, and `latest`.
+10. **Permissions and filesystem.** Check the executable bits on committed scripts. Look for writes to absolute or read-only paths, temporary files that are not removed, and very long paths.
+11. **Resource limits.** Limit workers and memory if the runner supports it (`--maxWorkers=1`, `NODE_OPTIONS=--max-old-space-size=512`, `ulimit -n 256` in a subshell). This probe finds tests that pass only on large machines. Never run a command that can hang the host or use all of its resources.
+12. **Dependency health.** Run the ecosystem's audit tool. Look for packages that are vulnerable or deprecated, duplicate or conflicting versions, and circular imports. Usually you only report these (section 4, step 2).
+
+Stop when you complete the list. Do not say that the search was exhaustive. The *Not probed* section of the report records the gaps.
 
 ### 4. Fix
 
-For each finding, one at a time:
+Do these steps for each finding, one finding at a time:
 
-1. Record the repro command, root cause, severity, and likelihood.
-2. Decide whether the fix is yours to make. Apply it if the change is small, local to the repository, and does not require a decision the user should own. Report instead of fixing when the fix would add a dependency, bump a major version, change public behaviour or an API, touch CI secrets or infrastructure outside the repository, or require a substantial refactor.
+1. Record the repro, the root cause, the severity, and the likelihood.
+2. Decide whether you can make the fix yourself.
+   - Apply the fix if the change is small, stays in the repository, and does not need a decision from the user.
+   - Report the finding, and do not fix it, if the fix does one of these:
+     - Adds a dependency.
+     - Changes a major version.
+     - Changes public behaviour or an API.
+     - Changes CI secrets or infrastructure outside the repository.
+     - Needs a large refactor.
 3. Apply the smallest change that removes the root cause.
-4. Rerun the repro. If it still fails, the fix is ineffective: revert it and record the attempt.
-5. Run the gate (fast or full) and compare with the baseline. On a new failure, rerun up to twice if that test was intermittent at baseline; if it still fails, revert and record which check failed.
-6. If both the repro and the gate pass, commit with a message naming the finding.
+4. Run the repro again. If it still fails, the fix does not work. Revert the fix and record the attempt.
+5. Run the gate (fast or full) and compare the results with the baseline.
+   - A test can fail that did not fail in the baseline. If that test was intermittent in the baseline, run it again up to two times.
+   - If the test still fails, revert the fix. Record which check failed.
+6. If the repro and the gate both pass, commit the fix. Use a commit message that names the finding.
 
-Do not retain a fix that works by weakening the checks: deleting, skipping, or marking a test as expected-failure; loosening an assertion; raising a timeout without showing why the previous value was wrong; adding retries to mask flakiness; disabling a lint rule or warning instead of fixing its cause; regenerating an entire lockfile to resolve one entry. Such changes pass the gate while making the build less trustworthy. If weakening a check is genuinely the correct outcome, report it as a recommendation for the user to decide.
+Do not retain a fix that makes the checks weaker. These changes make the checks weaker:
+
+- Delete a test, skip it, or mark it as an expected failure.
+- Make an assertion less strict.
+- Increase a timeout without evidence that the old value was wrong.
+- Add retries to hide flakiness.
+- Disable a lint rule or a warning, instead of fixing its cause.
+- Regenerate a full lockfile to correct one entry.
+
+These changes pass the gate, but they make the build less trustworthy. If it is really correct to make a check weaker, report it as a recommendation. The user decides.
 
 ### 5. Finish
 
-1. Run the full gate on the final state. If it fails although each fix passed individually, bisect the fix commits to identify the combination that fails, revert it, and rerun.
-2. Remove temporary clones, caches, and probe artifacts. Confirm that the user's checkout is unchanged apart from the fix commits and contains no probe artifacts.
-3. In the default setup, leave the worktree and branch in place for review and state how to inspect and remove them (`git diff <base>...break-test/<date>`, `git worktree remove <path>`).
+1. Run the full gate on the final state. Each fix passed separately, but the gate can still fail on the combination. If it fails, bisect the fix commits to find the combination that fails. Revert it, and run the full gate again.
+2. Remove temporary clones, caches, and probe artifacts. Make sure that the user's checkout has no changes other than the fix commits, and has no probe artifacts.
+3. In the default setup, leave the worktree and the branch in place for review. Tell the user how to examine them and how to remove them (`git diff <base>...break-test/<date>`, `git worktree remove <path>`).
 4. Write the report.
 
 ## Severity and likelihood
 
 **Severity:**
 
-- **Critical:** fails on a clean checkout or in CI today, or could ship a broken artifact or affect production data.
-- **High:** fails under common conditions: a new development machine, a CI cache miss, a different timezone, a registry outage.
-- **Medium:** fails under plausible but less common conditions, or fails intermittently at a low rate.
-- **Low:** hygiene. Unlikely to cause a failure, but makes failures harder to diagnose.
+- **Critical:** fails on a clean checkout or in CI now, or can ship a broken artifact or affect production data.
+- **High:** fails under common conditions: a new development machine, a CI cache miss, a different timezone, or a registry outage.
+- **Medium:** fails under conditions that are realistic but less common, or fails intermittently at a low rate.
+- **Low:** hygiene. Not likely to cause a failure, but makes failures more difficult to diagnose.
 
-**Likelihood:** Likely (expected within normal operation), Possible (requires a specific but realistic condition), Unlikely (requires an unusual combination of conditions). Rank remaining risks by severity, then likelihood.
+**Likelihood:**
+
+- **Likely:** you expect it during normal operation.
+- **Possible:** it needs a specific but realistic condition.
+- **Unlikely:** it needs an unusual combination of conditions.
+
+Rank the remaining risks by severity first, then by likelihood.
 
 ## Reporting standards
 
-- Every statement about the build is supported by a command you ran and output you observed. Quote the relevant output lines; do not paraphrase error messages.
-- Distinguish what was observed from what was inferred. Where the root cause is not certain, write "likely cause" and state what would confirm it.
-- Report intermittent failures numerically (for example, "failed 3 of 20 runs"), not as fixed or passing.
-- Describe a fix as verified only if both the repro and the full gate passed. If only the fast gate was run, say so.
-- List every probe that was run, including those that found nothing. A null result is evidence of coverage.
-- If the session ends early because of time, budget, or a blocker, state which steps did not run.
-- Do not invent commit identifiers, command output, test counts, or durations. If a value was not captured, say that it was not captured.
-- Do not inflate severity to make the report appear more useful, or understate it to make the build appear healthier.
+- Support each statement about the build with a command that you ran and output that you saw. Quote the applicable output lines. Do not paraphrase error messages.
+- Keep what you observed separate from what you inferred. If you are not sure of the root cause, write "likely cause". Then tell what would confirm it.
+- Report intermittent failures as numbers, for example "failed 3 of 20 runs". Do not report them as fixed or as passing.
+- Call a fix verified only if the repro and the full gate both passed. If you ran only the fast gate, say so.
+- List each probe that you ran, also the probes that found nothing. A probe that finds nothing is evidence of coverage.
+- If the session stops early because of time, budget, or a blocker, list the steps that did not run.
+- Do not invent commit identifiers, command output, test counts, or durations. If you did not record a value, say that you did not record it.
+- Do not make the severity higher to make the report look more useful. Do not make it lower to make the build look healthier.
 
 ## Report template
 
-Use this structure. Keep entries brief and lead with the repro command.
+Use this structure. Keep entries short. Start each entry with the repro.
 
-**Overview:** stack, gate commands, baseline result (including consistent and intermittent failures), isolation setup used, and where the fix commits landed (branch and commit identifiers).
+**Overview:** the stack, the gate commands, the baseline result (with consistent and intermittent failures), the isolation setup, and the location of the fix commits (branch and commit identifiers).
 
-**Findings:** one entry each, in this form:
+**Findings:** one entry for each finding, in this form:
 
 > **[F3] Tests fail when TZ is not UTC (High, Likely)**
 > Repro: `TZ=Pacific/Kiritimati npm test -- src/billing`
@@ -150,12 +208,12 @@ Use this structure. Keep entries brief and lead with the repro command.
 > Action: Fixed, commit `a1b2c3d` (use `Date.UTC`).
 > Verification: repro passes; full gate green, identical to baseline.
 
-**Applied fixes:** commit, finding ID, files changed.
+**Applied fixes:** the commit, the finding ID, and the files that changed.
 
-**Rejected fixes:** what was attempted and which check failed.
+**Rejected fixes:** what you tried and which check failed.
 
-**Remaining risks:** ranked, each with a recommended fix and the decision required from the user. Mark anything not reproduced as unverified.
+**Remaining risks:** in rank order. For each risk, give a recommended fix and the decision that the user must make. Mark each risk that you did not reproduce as unverified.
 
-**Not probed:** each skipped probe and the reason (not applicable, requires another operating system, requires credentials, too slow, session ended).
+**Not probed:** each probe that you skipped, and the reason (does not apply, needs another operating system, needs credentials, too slow, session stopped).
 
-**Summary:** two to four sentences on the current resilience of the build, the single most important open risk, and how to review what was changed.
+**Summary:** two to four sentences: how resilient the build is now, the most important open risk, and how to review the changes.
