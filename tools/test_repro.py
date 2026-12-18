@@ -1,5 +1,8 @@
 import unittest
-from repro import check
+if __package__:
+    from .repro import check
+else:
+    from repro import check
 
 
 class Record(unittest.TestCase):
