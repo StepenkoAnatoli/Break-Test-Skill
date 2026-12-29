@@ -54,43 +54,53 @@ unresolved. No fall in the counts is therefore no proof that there is none: repo
 One pass, or three, says little about it: a test that fails in 3 of 20 runs passes twice in a row 72% of the time. So count. "The
 same failure" is one with the repro's line of output, but for what changes from run to run (a time, a path, a port, an id).
 
-**Is it gone with a fix?** Count after the gate and before the commit (SKILL.md, section 4, step 6), in two new clones that differ by the fix alone:
+**Is it gone with a fix?** Count after the gate and before the commit (SKILL.md, section 4, step 6), in two new clones that differ by the fix alone.
+`F` is a name for this count that no other has, such as the finding's:
 
 ```sh
-FX="$S/fix/clone"  # pinned-branch setup: "$S/probe/clone". The fix is in its files, and not committed yet
-( FIX=$FX HEAD_SHA=$(git -C "$FX" rev-parse HEAD) && mkclone plain/clone && mkclone fixed/clone ) && export FX && boxed <<'END'
-cd "$FX" && export GIT_INDEX_FILE="$S/count.index" && git read-tree HEAD &&  # an index of its own: nothing is staged there
-  git add -A -- FILES && git diff --cached --binary --no-ext-diff HEAD > "$S/count.patch" && unset GIT_INDEX_FILE &&  # FILES: every
-  [ -s "$S/count.patch" ] && git -C "$S/fixed/clone" apply "$S/count.patch" && git -C "$S/fixed/clone" status --short  # file of the fix
+F=F3 FX="$S/fix/clone"  # pinned-branch setup: "$S/probe/clone". The fix is in its files, and not committed yet
+( FIX=$FX HEAD_SHA=$(git -C "$FX" rev-parse HEAD) && mkclone "$F-plain/clone" && mkclone "$F-fixed/clone" ) && export F FX && boxed <<'END'
+cd "$FX" && export GIT_INDEX_FILE="$S/$F.index" && git read-tree HEAD &&  # an index of its own: nothing is staged there
+  git add -A -- FILES && git diff-index --cached --binary --no-ext-diff HEAD > "$S/$F.patch" && unset GIT_INDEX_FILE &&  # FILES: every
+  [ -s "$S/$F.patch" ] && git -C "$S/$F-fixed/clone" apply "$S/$F.patch" && git -C "$S/$F-fixed/clone" status --short  # file of the fix
 END
 ```
 
-Set both clones up. Then, with the project's own command for `REPRO` and a pattern for the line of output for `LINE`:
+Set both clones up, each with whatever the repro needs changed in its clone (a retry written on the test switched off). Then count, with the
+project's own command for `REPRO`, which ends with the test's own status (no pipe after it, no retry), and for `LINE` a pattern for the line
+of output (an extended regular expression, without a `'`):
 
 ```sh
-boxed <<'END'
-mkdir -p "$S/logs/count"; for i in $(seq 101 130); do for c in plain fixed; do rc=0  # 30 more of each: seq 131 160
-  (cd "$S/$c/clone" && fresh && REPRO) > "$S/count.log" 2>&1 || rc=$?; mv "$S/count.log" "$S/logs/count/$c.$i.rc$rc"; done; done
-cd "$S/logs/count" && for c in plain fixed; do echo "$c: $(ls | grep -c "^$c[.]") runs, $(ls | grep -c "^$c[.].*[.]rc0$") passed," \
-  "$(grep -lE -e 'LINE' "$c".* | wc -l) show the failure"; done
+F=F3 N=1 && export F c && mkdir -p "$S/logs/$F" && mkdir "$S/logs/$F/$N" && {  # 30 more of each: N=2
+  for i in $(seq 1 30); do for c in $(python3 -I -c 'import random; print(*random.sample(["plain", "fixed"], 2))'); do rc=0
+    boxed > "$S/$F.log" 2>&1 <<'END' || rc=$?
+cd "$S/$F-$c/clone" && fresh && REPRO
 END
+    mv "$S/$F.log" "$S/logs/$F/$N/$c.$i.rc$rc"; done; done
+  (cd "$S/logs/$F" && for c in plain fixed; do echo "$c: $(ls ./* | grep -c "^${c}[.]") runs, $(ls ./* | grep -c "^${c}[.].*[.]rc0$") passed," \
+    "$(grep -rlE -e 'LINE' . | grep -c "/${c}[.]") show the failure"; done); }
 ```
 
-The fix is verified when all 30 runs of `fixed` passed, and at least 5 of the 30 runs of `plain` show the failure. With fewer than 5, do 30 more
-of each, once: all 60 of `fixed` passed, and at least 5 of the 60 of `plain`.
+The fix is verified when all 30 runs of `fixed` passed and none of them shows the failure, and at least 5 of the 30 runs of `plain` show it. With
+fewer than 5, do 30 more of each, once: all 60 of `fixed` passed without it, and at least 5 of the 60 of `plain` show it. A run that shows the
+failure and passed all the same means that `REPRO` hides it: correct it, and count again under another name.
 
 Otherwise nothing is shown: the failure came with the fix, or too seldom without it, or a run of `fixed` failed in another way. Leave the fix out
-then, as a patch with the report, with both counts and the line of output. A failure that never came a second time is reported as seen once in
-N runs. Where the runs would take more than about 15 minutes in all, ask first (SKILL.md, *Decisions that are the user's*). Without a yes,
-report the failure with the counts that there are, and leave the fix out.
+then: take it out of `$FX`, and hand it over as a patch (`$S/$F.patch`) with the report, with both counts and the line of output. A failure that
+never came a second time is reported as seen once in N runs. Where the runs would take more than about 15 minutes in all, ask first (SKILL.md,
+*Decisions that are the user's*). Without a yes, report the failure with the counts that there are, and leave the fix out.
 
-**Does a probe's condition cause it?** The same count on the untouched code, with the condition in one clone and not in the other. It does where
-the failure comes less often without it than chance explains, by the test above (`weakened`).
+**Does a probe's condition cause it?** The same count on the untouched code, under a name of its own, with the condition in one clone and not in the other. It does
+where the failure comes less often without it than chance explains, by the test above: `weakened`, with the runs that show the failure under the
+condition as A, and those without it as B.
 
 What the count of a fix shows: a fix that does nothing passes about 1 time in 100, and a real fix for a failure that comes in 15% of the runs passes 96 times
-in 100 (computed exactly). It does not show that the failure can never come: after 30 clean runs, one that is left in up to 10% of the runs is
+in 100 (computed exactly). The two take turns in a random order, since a failure can come in every second run, by what the run before left in
+`/tmp` or the home. Such a failure can also come in a run of `fixed` by what one of `plain` left: then a real fix is not shown, and is left out. The count does not
+show that the failure can never come: after 30 clean runs, one that is left in up to 10% of the runs is
 not excluded, after 60 one in up to 5%. The report says so. If the same failure comes in any later run with the fix, the gate's or the final
-one's, the fix is no longer verified: section 2's rule for intermittent failures is not for the test that the fix was made for.
+one's, the fix is no longer verified: revert its commit, as after a recheck that fails, and report it with those left out. Section 2's rule for
+intermittent failures is not for the test that the fix was made for.
 
 ## Timezone, locale, bare environment, limits
 

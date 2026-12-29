@@ -23,8 +23,10 @@ For one project, copy the skill without the clone's own `.git`, and commit the c
 ```sh
 git clone https://github.com/StepenkoAnatoli/Break-Test-Skill ../Break-Test-Skill
 mkdir -p .claude/skills/break-test
-cp -R ../Break-Test-Skill/SKILL.md ../Break-Test-Skill/references ../Break-Test-Skill/scripts .claude/skills/break-test/
+cp -R ../Break-Test-Skill/.gitattributes ../Break-Test-Skill/SKILL.md ../Break-Test-Skill/references ../Break-Test-Skill/scripts .claude/skills/break-test/
 ```
+
+Run these at the top of the project. If your CI formats or lints the whole tree, tell it to skip `.claude/skills/break-test`.
 
 For another agent, put the folder where that agent looks for skills.
 
@@ -64,7 +66,7 @@ A failure counts only after a command has shown it. A fix stays only if it remov
 This guards against accidents, not against hostile code. A run can still
 
 - read what you can read, and use the network;
-- write in the machine's temporary directories (`/tmp`, `/var/tmp`, `/run`), where a running copy of your project can have files;
+- write in the machine's temporary directories (`/tmp`, `/var/tmp`, `/dev/shm`, `/run`), where a running copy of your project can have files;
 - reach a service that runs on your machine. The agent looks for those first, and asks.
 
 ## What you need
@@ -72,7 +74,7 @@ This guards against accidents, not against hostile code. A run can still
 | | |
 |---|---|
 | Linux with GNU tools and util-linux, as root or where you may make user namespaces | everything works |
-| macOS, most containers, and a Linux that restricts user namespaces (Ubuntu does, from 23.10 on, for ordinary users) | the protected environment cannot be made. The agent says so, and asks before it runs anything, unless the machine is a throwaway one that holds nothing of yours |
+| macOS, most containers, and a Linux that restricts user namespaces (Ubuntu does, from 24.04 on, for ordinary users) | the protected environment cannot be made. The agent says so, and asks before it runs anything, unless the machine is a throwaway one that holds nothing of yours |
 | Windows | not tried; the scripts need a Linux shell, such as WSL's |
 
 You need Git and Python 3, and [`gh`](https://cli.github.com) for pull requests. [Fetchproof](https://github.com/StepenkoAnatoli/Fetchproof) is optional. With it, the agent backs statements about other tools with a fetched page. Without it, the agent marks them as unverified.
