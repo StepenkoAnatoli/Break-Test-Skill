@@ -23,7 +23,7 @@ For one project, copy the skill without the clone's own `.git`, and commit the c
 ```sh
 git clone https://github.com/StepenkoAnatoli/Break-Test-Skill ../Break-Test-Skill
 mkdir -p .claude/skills/break-test
-cp -R ../Break-Test-Skill/.gitattributes ../Break-Test-Skill/SKILL.md ../Break-Test-Skill/references ../Break-Test-Skill/scripts .claude/skills/break-test/
+cp -R ../Break-Test-Skill/.gitattributes ../Break-Test-Skill/LICENSE ../Break-Test-Skill/SKILL.md ../Break-Test-Skill/references ../Break-Test-Skill/scripts .claude/skills/break-test/
 ```
 
 Run these at the top of the project. If your CI formats or lints the whole tree, tell it to skip `.claude/skills/break-test`.
@@ -94,3 +94,7 @@ You need Git and Python 3, and [`gh`](https://cli.github.com) for pull requests.
 No run finds everything. The report says what was not tried and which risks are left. How many known defects the second reader's part found in a blind test is in [`references/history.md`](references/history.md).
 
 The [tool that checks the scripts](https://github.com/StepenkoAnatoli/SkillsMDs/tree/main/research/2026-12-20-pr5-break-test-gate) and the research behind the rules are in [SkillsMDs](https://github.com/StepenkoAnatoli/SkillsMDs).
+
+## License
+
+[Apache License 2.0](LICENSE): you may use, change and share this skill, also in commercial work, if you pass the license on with it and mark the files that you changed. The license has the exact terms.
