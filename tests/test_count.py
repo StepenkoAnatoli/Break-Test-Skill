@@ -90,6 +90,11 @@ class Count(unittest.TestCase):
         p = self.start(*a, **k)
         return p.communicate()[0], p.returncode
 
+    def the_way_to_end_it(self, out, rc):
+        way = re.search(r"kill -KILL -- -\d+$", out)
+        self.assertEqual((rc, "has outlived it" in out, bool(way)), (3, True, True), out)
+        return way[0]
+
     def runs(self, name):
         return Path(f"{self.S}/logs/{name}/runs.txt").read_text().splitlines()
 
@@ -149,8 +154,7 @@ class Count(unittest.TestCase):
         self.clones("F1", "", "import os, time\nif os.path.exists('hang'): time.sleep(99)\n")
         p = self.start("F1"); time.sleep(4); open(f"{self.S}/F1-fixed/clone/hang", "w").close(); time.sleep(14); p.kill(); p.wait()
         out, rc = self.count("F1")
-        self.assertEqual((rc, "or a run that outlived it is" in out), (3, True), out)
-        self.sh(f'. "{self.S}/layout.sh"; endbox')
+        self.sh(self.the_way_to_end_it(out, rc))
         out, rc = self.count("F1")
         self.assertEqual((rc, "it counts as one that did not end" in out, "NOT SHOWN: with the fix" in out), (1, True, True), out)
 
@@ -190,17 +194,48 @@ class Count(unittest.TestCase):
         self.assertEqual(int(re.search(r"SigIgn:\s*(\w+)", out)[1], 16) & 0b111, 0, out)
 
     def test_what_a_run_leaves_running_is_ended_without_a_box_too(self):
-        leaves = "import subprocess; subprocess.Popen(['sleep', '97.5']); print('boom')\n"
+        long = f"{random.uniform(90, 99):.6f}"  # its own, so that what another run of these tests left is not taken for this one's
+        leaves = f"import subprocess; subprocess.Popen(['sleep', '{long}']); print('boom')\n"
         for name, env in (("F1", {"BT_BOX": "agreed"}), ("F2", {})):
             self.clones(name, leaves, leaves)
             out, rc = self.count(name, env=env)
-            self.assertEqual((rc, "VOID" in out, self.sh("pgrep -f 'sleep 97[.]5' | wc -l").strip()), (2, True, "0"), out)
+            self.assertEqual((rc, "VOID" in out, self.sh(f"pgrep -xf 'sleep {long}' | wc -l").strip()), (2, True, "0"), out)
 
     def test_a_run_that_outlives_the_count_has_its_own_end(self):
         self.clones("F1", "import time; time.sleep(4)", "import time; time.sleep(4)")
         p = self.start("F1"); time.sleep(3); p.kill(); p.wait(); time.sleep(5)
         p = self.start("F1"); time.sleep(3); p.terminate(); p.communicate()
         self.assertEqual([r.split()[2] for r in self.runs("F1")], ["0"])
+
+    def test_a_run_that_outlives_the_count_and_is_ended_by_a_signal_is_made_again(self):
+        for name, env in (("F1", {"BT_BOX": "agreed"}), ("F2", {})):
+            self.clones(name, "import time; time.sleep(60)", "import time; time.sleep(60)")
+            p = self.start(name, env=env); time.sleep(4); p.kill(); p.wait()
+            out, rc = self.count(name, env=env)
+            self.the_way_to_end_it(out, rc)
+            self.sh("for p in $(pgrep -f 'python3 -I t[.]py'); do case $(readlink /proc/$p/cwd) in \"$PWD\"/*) kill $p ;; esac; done; sleep 1")  # not that way
+            self.assertEqual(Path(f"{self.S}/logs/{name}/ended").read_text().strip(), "143")
+            p = self.start(name, env=env); time.sleep(3); p.terminate(); out = p.communicate()[0]
+            self.assertEqual(([] if not os.path.exists(f"{self.S}/logs/{name}/runs.txt") else self.runs(name), "is run again" in out), ([], True), out)
+
+    def test_a_run_that_outlives_the_count_has_a_time_limit_too(self):
+        self.clones("F1", "import time; time.sleep(8)", "import time; time.sleep(8)")
+        p = self.start("F1", limit=5); time.sleep(3); p.kill(); p.wait(); time.sleep(8)
+        p = self.start("F1", limit=5); time.sleep(3); p.terminate(); p.communicate()
+        self.assertEqual(self.runs("F1")[0].split()[2], "none")
+
+    def test_a_status_that_cannot_be_written_is_no_pass(self):
+        for name, env in (("F1", {"BT_BOX": "agreed"}), ("F2", {})):
+            self.clones(name, "", "")
+            out, rc = self.count(name, env=env, command='ln -s "$BT_S/no such directory/x" "$BT_S/logs/%s/ended"; exit 7' % name)
+            self.assertEqual((rc, "could not be written down" in out, os.path.exists(f"{self.S}/logs/{name}/runs.txt") and self.runs(name)), (3, True, []), out)
+
+    def test_two_signals_still_end_the_run(self):
+        long = f"{random.uniform(90, 99):.6f}"
+        self.clones("F1", "", "")
+        p = self.start("F1", env={"BT_BOX": "agreed"}, command=f"trap '' TERM; sleep {long}")
+        time.sleep(4); p.terminate(); time.sleep(0.4); p.terminate(); out = p.communicate()[0]
+        self.assertEqual((p.returncode, "NOT FINISHED: cut short" in out, self.sh(f"pgrep -xf 'sleep {long}' | wc -l").strip()), (3, True, "0"), out)
 
     def test_another_box_and_two_counts_at_once(self):
         self.clones("F1", FLAKY.format(0.5), FLAKY.format(0))
@@ -228,4 +263,4 @@ def alone(test):
 if __name__ == "__main__":
     if len(sys.argv) > 1: unittest.main()
     tests = [f"{c.__name__}.{n}" for c in (Judge, Count) for n in unittest.defaultTestLoader.getTestCaseNames(c)]
-    with ThreadPoolExecutor(min(6, os.cpu_count() or 1)) as pool: sys.exit(any(list(pool.map(alone, tests))))
+    with ThreadPoolExecutor(min(8, 2 * (os.cpu_count() or 1))) as pool: sys.exit(any(list(pool.map(alone, tests))))
