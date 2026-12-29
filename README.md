@@ -86,6 +86,7 @@ You need Git and Python 3, and [`gh`](https://cli.github.com) for pull requests.
 | [`SKILL.md`](SKILL.md) | the skill: a whole run on one page, then the rules |
 | [`references/`](references) | commands and rules for each part, opened when they are needed |
 | [`scripts/`](scripts) | what the run uses: start and end, clones, protection, gate, reports |
+| [`tests/`](tests) | tests of the count that judges fixes for flaky tests: `python3 tests/test_count.py`; not needed for a run |
 | [`references/history.md`](references/history.md) | where the rules come from; not needed for a run |
 
 ## Limits

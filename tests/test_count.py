@@ -1,0 +1,172 @@
+"""Tests of scripts/count.py, the count that judges a failure that comes only in some runs. Run: python3 tests/test_count.py
+Not part of the skill. The runs use small random programs, in a repository made in a temporary directory. With no argument, the tests run
+several at a time, each in a process of its own; with names (Count.test_a_condition), those run here."""
+import os, random, re, shutil, signal, subprocess, sys, tempfile, time, unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True
+sys.path.insert(0, HERE + "/scripts")
+import count  # noqa: E402
+
+FLAKY = 'import random, sys\nif random.random() < {}: sys.exit("boom")\n'
+
+
+def simulate(kind, first, second, seed):
+    """One count with the real judge: first and second give (end, shown) for a run, from the runs of that clone before it."""
+    rng, runs, arms = random.Random(seed), [], {"fix": ("plain", "fixed"), "condition": ("with", "without")}[kind]
+    for i in range(1, 61):
+        for k in rng.sample((0, 1), 2):
+            if not count.judge(runs, kind, *arms):
+                runs.append((arms[k], i, *(first, second)[k](rng, [r for r in runs if r[0] == arms[k]])))
+        verdict = count.judge(runs, kind, *arms)
+        if verdict: return verdict[0]
+
+
+fails = lambda q: lambda rng, past: ("1", True) if rng.random() < q else ("0", False)
+stays = lambda q: lambda rng, past: ("1", True) if any(r[3] for r in past) or rng.random() < q else ("0", False)
+
+
+class Judge(unittest.TestCase):
+    def rate(self, kind, first, second, n=4000):
+        return sum(simulate(kind, first, second, seed) == "SHOWN" for seed in range(n)) / n
+
+    def test_a_fix_that_does_nothing_passes_about_1_time_in_100(self):
+        for q in (0.02, 0.058, 0.15, 0.5): self.assertLess(self.rate("fix", fails(q), fails(q)), 0.02)
+
+    def test_a_real_fix_passes(self):
+        self.assertGreater(self.rate("fix", fails(0.15), fails(0)), 0.94)
+        self.assertGreater(self.rate("fix", fails(0.5), fails(0)), 0.99)
+
+    def test_a_failure_that_stays_in_the_clone_is_one_event(self):
+        for q in (0.01, 0.02, 0.05): self.assertLess(self.rate("fix", stays(q), stays(q)), 0.01)
+        self.assertLess(self.rate("condition", stays(0.05), stays(0.05)), 0.01)
+
+    def test_a_condition(self):
+        self.assertGreater(self.rate("condition", fails(0.4), fails(0)), 0.99)
+        self.assertLess(self.rate("condition", fails(0.3), fails(0.3)), 0.09)
+
+    def test_what_ends_the_count_at_once(self):
+        self.assertEqual(count.judge([("plain", 1, "0", True)], "fix", "plain", "fixed")[0], "VOID")
+        for end, shown in (("1", True), ("1", False), ("none", False)):
+            self.assertEqual(count.judge([("fixed", 1, end, shown)], "fix", "plain", "fixed")[0], "NOT SHOWN")
+        self.assertIsNone(count.judge([("plain", 1, "1", False), ("plain", 2, "none", True)], "fix", "plain", "fixed"))
+
+
+class Count(unittest.TestCase):
+    def setUp(self):
+        self.d = os.path.realpath(tempfile.mkdtemp(prefix="count test."))  # with a space
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", BT_DIR=self.d)
+        self.sh('git init -q -b main co && cd co && echo ok > t.py && git add . && git -c user.name=u -c user.email=u@x commit -qm 1')
+        self.S = re.search(r"(?m)^scratch +(.*)$", self.sh(f'sh "{HERE}/scripts/pin.sh" start "$PWD/co"'))[1]
+
+    def sh(self, text, ok=True):
+        r = subprocess.run(["bash", "-c", text], cwd=self.d, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertTrue(r.returncode == 0 or not ok, r.stdout)
+        return r.stdout
+
+    def clones(self, name, *programs, arms=("plain", "fixed")):
+        for arm, program in zip(arms, programs):
+            self.sh(f'. "{self.S}/layout.sh" && mkclone {name}-{arm}/clone')
+            with open(f"{self.S}/{name}-{arm}/clone/t.py", "w") as f: f.write(program)
+
+    def start(self, name, command="python3 -I t.py", kind="fix", line="boom", limit=600):
+        p = subprocess.Popen([sys.executable, "-I", self.S + "/count.py", kind, name, line, str(limit)], env=self.env, cwd=self.d, text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        p.stdin.write(command + "\n"); p.stdin.close(); p.stdin = None
+        return p
+
+    def count(self, *a, **k):
+        p = self.start(*a, **k)
+        return p.communicate()[0], p.returncode
+
+    def runs(self, name):
+        return Path(f"{self.S}/logs/{name}/runs.txt").read_text().splitlines()
+
+    def test_a_real_fix_and_the_same_command_again(self):
+        self.clones("F1", FLAKY.format(0.5), FLAKY.format(0))
+        out, rc = self.count("F1")
+        self.assertEqual((rc, "\nSHOWN: " in out, len(self.runs("F1"))), (0, True, 60), out)
+        again, rc = self.count("F1")
+        self.assertEqual((rc, again.splitlines()[-1], len(self.runs("F1"))), (0, out.splitlines()[-1], 60), again)
+        other, rc = self.count("F1", command="true")
+        self.assertEqual((rc, "the name of another count" in other), (2, True), other)
+
+    def test_no_fix_and_a_hidden_failure(self):
+        self.clones("F1", FLAKY.format(0.5), FLAKY.format(0.5))
+        out, rc = self.count("F1")
+        self.assertEqual((rc, "and shows the failure" in out, len(self.runs("F1")) < 60), (1, True, True), out)
+        self.clones("F2", FLAKY.format(0.5), FLAKY.format(0.5))
+        out, rc = self.count("F2", command="python3 -I t.py 2>&1 | cat")
+        self.assertEqual((rc, "VOID: " in out), (2, True), out)
+
+    def test_a_failure_of_every_second_run(self):
+        every2 = f'import os, sys\nm = "{self.S}/tmp/mark"\nif os.path.exists(m):\n    os.remove(m); sys.exit("boom")\nopen(m, "w").close()\n'
+        self.clones("F1", every2, every2)
+        Path(f"{self.S}/tmp/mark").touch()  # by fixed turns, plain first, each run of plain would fail, and none of fixed
+        out, rc = self.count("F1")
+        self.assertEqual((rc, "NOT SHOWN: with the fix" in out), (1, True), out)
+
+    def test_a_failure_that_stays_in_the_clone(self):
+        once = 'import os, sys\nn = len(open(".n").read()) if os.path.exists(".n") else 0\nopen(".n", "a").write("x")\nif n >= 9: sys.exit("boom")\n'
+        self.clones("F1", once, "")
+        out, rc = self.count("F1")
+        self.assertEqual((rc, "from plain.10 on, every run of plain shows the failure" in out), (1, True), out)
+        self.assertIn("CHANGED IN THE CLONE", Path(f"{self.S}/logs/F1/plain.11.left").read_text())
+
+    def test_a_run_that_does_not_end(self):
+        self.clones("F1", FLAKY.format(0.5), "import time; time.sleep(99)")
+        out, rc = self.count("F1", limit=2)
+        self.assertEqual((rc, "fixed.01 did not end" in out), (1, True), out)
+
+    def test_a_condition(self):
+        self.clones("TZ", *['import os, random, sys\nif os.environ.get("TZ") == "Asia/Tokyo" and random.random() < 0.6: sys.exit("boom")\n'] * 2,
+                    arms=("with", "without"))
+        out, rc = self.count("TZ", kind="condition", command='[ "$BT_ARM" = without ] || export TZ=Asia/Tokyo\npython3 -I t.py')
+        self.assertEqual((rc, "without: 30 runs, 30 passed" in out), (0, True), out)
+
+    def test_a_count_that_is_cut_short_goes_on(self):
+        self.clones("F1", FLAKY.format(0.5), FLAKY.format(0))
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            p = self.start("F1"); time.sleep(4); p.send_signal(sig); out = p.communicate()[0]
+            if sig == signal.SIGTERM: self.assertEqual((p.returncode, "NOT FINISHED" in out), (3, True), out)
+        before = self.runs("F1")
+        self.assertTrue(4 < len(before) < 60, str(before))
+        out, rc = self.count("F1")
+        self.assertEqual((rc, self.runs("F1")[:len(before)], len(self.runs("F1"))), (0, before, 60), out)
+
+    def test_a_cut_that_hides_a_run_that_does_not_end(self):
+        self.clones("F1", "", "import os, time\nif os.path.exists('hang'): time.sleep(99)\n")
+        p = self.start("F1"); time.sleep(4); open(f"{self.S}/F1-fixed/clone/hang", "w").close(); time.sleep(14); p.kill(); p.wait()
+        out, rc = self.count("F1")
+        self.assertEqual((rc, "it counts as one that did not end" in out, "NOT SHOWN: with the fix" in out), (1, True, True), out)
+
+    def test_another_box_and_two_counts_at_once(self):
+        self.clones("F1", FLAKY.format(0.5), FLAKY.format(0))
+        p = self.start("F1"); time.sleep(2)
+        out, rc = self.count("F1")
+        self.assertEqual((rc, "this count is running" in out), (3, True), out)
+        self.sh(f'. "{self.S}/layout.sh"; for i in $(seq 40); do boxed sleep 3 2> /dev/null && break; sleep 0.05; done', ok=False)
+        out = p.communicate()[0]
+        self.assertEqual((p.returncode, "fixed: 30 runs, 30 passed" in out), (0, True), out)
+
+    def test_what_is_not_run(self):
+        self.assertIn("is not a clone made with mkclone", self.count("F1")[0])
+        self.clones("F1", "", "")
+        for bad in ({"command": ""}, {"line": "("}, {"kind": "both"}):
+            out, rc = self.count("F1", **bad)
+            self.assertEqual((rc, os.path.exists(f"{self.S}/logs/F1/runs.txt")), (2, False), out)
+
+
+def alone(test):
+    r = subprocess.run([sys.executable, __file__, test], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    print("ok  " if r.returncode == 0 else "FAIL", test, "" if r.returncode == 0 else "\n" + r.stdout, flush=True)
+    return r.returncode
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1: unittest.main()
+    tests = [f"{c.__name__}.{n}" for c in (Judge, Count) for n in unittest.defaultTestLoader.getTestCaseNames(c)]
+    with ThreadPoolExecutor(min(6, os.cpu_count() or 1)) as pool: sys.exit(any(list(pool.map(alone, tests))))
