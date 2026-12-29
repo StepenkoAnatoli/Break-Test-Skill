@@ -102,7 +102,7 @@ The verdict:
   name.
 
 The counts name the runs that failed in another way. Look at those without the fix: where it is the same failure in other words, `LINE` is
-too narrow: widen it, and count again under another name; another one is a finding of its own.
+too narrow: widen it, and count again under another name, in new clones. A different failure is a finding of its own.
 
 **Does a probe's condition cause it?** Make and set up `TZ-with/clone` and `TZ-without/clone`, both of the untouched code, and bring the
 condition about in the first alone:

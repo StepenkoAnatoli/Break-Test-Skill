@@ -5,6 +5,7 @@
 #   condition: $S/NAME-with/clone and $S/NAME-without/clone, both of the untouched code. COMMAND reads which one it is in from BT_ARM
 #     (with, without), and brings the condition about in `with` alone
 #   SECONDS (600): a run that takes longer is stopped, and counts as one that did not end, which its log then says
+# count.py end NAME: ends the run that outlived a count which was killed outright
 # NAME is one count's own. The same command again goes on with a count that was cut short, and repeats the verdict of one that was not.
 # In $S/logs/NAME: runs.txt, a log for each run, and the files that had changed in its clone when it began (.files)
 # Exit: 0 SHOWN; 1 NOT SHOWN; 2 VOID, or it could not go on; 3 NOT FINISHED
@@ -72,13 +73,24 @@ def stop(code, text):
 OUTER = """. "$0/layout.sh" && { boxed < "$0/logs/$1/run.sh"; echo "$?" > "$0/logs/$1/ended"; [ "${BT_BOX-}" != agreed ] || kill -KILL 0; }"""
 
 
-def outlived(S, name):  # the shell of a run of this count whose count.py is gone: its number, which is its group's too, seen now, not remembered
-    try: said = subprocess.run(["ps", "-ww", "-eo", "pid=,ppid=,pgid=,args="], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+def outlived(S, name):  # the group of a run of this count whose count.py is gone; 0 where that is still there; None where ps does not say
+    try: said = subprocess.run(["ps", "-ww", "-e", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "args="], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL).stdout
     except OSError: return None
     rows = [r for r in (x.split(None, 3) for x in said.decode(errors="replace").splitlines()) if len(r) == 4]
     args = {r[0]: r[3] for r in rows}
-    return next((pid for pid, parent, group, a in rows if pid == group and "/layout.sh" in a and a.endswith(f" {S} {name}")
-                 and "count.py" not in args.get(parent, "")), None)
+    for pid, parent, group, a in rows:
+        if pid == group and "/layout.sh" in a and a.endswith(f" {S} {name}"):  # the shell around the run
+            return 0 if re.search(r"(^|[ /])count[.]py ", args.get(parent, "")) else int(pid)
+
+
+def end(name):  # a number that was printed before could be another process's by now: so it looks, and ends what it sees at once
+    S = os.path.dirname(os.path.realpath(__file__))
+    left = outlived(S, name)
+    try: left and os.killpg(left, signal.SIGKILL)
+    except ProcessLookupError: left = None  # it ended by itself just now
+    stop(0 if left else 2, "ENDED. The command of the count goes on with it" if left else "NOTHING ENDED: " + (
+        "ps shows no run of this count that has outlived it" if left is None else "its count.py is still running: stop that"))
 
 
 def put(path, text):  # whole, or not at all
@@ -105,7 +117,8 @@ def main(kind, name, line, limit=600):
         else: break
     else:
         left = outlived(S, name)
-        stop(3, "NOT FINISHED: " + (f"a run of this count has outlived it. Wait for it, or end it: kill -KILL -- -{left}" if left else "this count is running"))
+        stop(3, "NOT FINISHED: " + (f"a run of this count has outlived it. Wait for it, or end it: python3 -I \"$S/count.py\" end {name}" if left else
+                                    "this count is running" + (", or a run that outlived it is" if left is None else "")))
     what, said = json.dumps([kind, line, command]), f"{L}/what.json"
     if not os.path.exists(said): put(said, what)
     if open(said).read() != what: stop(2, f"NOT RUN: {name} is the name of another count, with another command or LINE: take a new name, and new clones")
@@ -175,11 +188,12 @@ def main(kind, name, line, limit=600):
             if end is None: check()
             if os.path.exists(started):
                 if end != "none": end = status()
-                if end is None: stop(3, f"NOT FINISHED: how {arm}.{i:02d} ended could not be written down (is the disk full?). The same command again goes on from here")
+                if end is None: stop(3, f"NOT FINISHED: how {arm}.{i:02d} ended could not be written down. Is the disk full, or does the command end its own process group? The same command again goes on from here")
                 return record(arm, i, end, time.monotonic() - began)
             os.remove(now)
             text = "".join(open(f, errors="replace").read() for f in (base + ".log", base + ".left") if os.path.exists(f))
-            if "BOX BUSY" not in text or waited > limit: stop(2, f"NOT RUN: {arm}.{i:02d} could not be started:\n{text[-1500:]}")
+            if "BOX BUSY" not in text or waited > limit: stop(2, f"NOT RUN: {arm}.{i:02d} " + (
+                f"did not come to the command in {limit} seconds" if end == "none" else "could not be started") + f":\n{text[-1500:]}")
             if not waited: print("waiting: another box of this run is open", flush=True)
             waited += 2; time.sleep(2); check()
 
@@ -213,7 +227,8 @@ def main(kind, name, line, limit=600):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (4, 5): stop(2, "count.py fix|condition NAME LINE [SECONDS] < COMMAND")
+    if len(sys.argv) == 3 and sys.argv[1] == "end": end(sys.argv[2])
+    if len(sys.argv) not in (4, 5): stop(2, "count.py fix|condition NAME LINE [SECONDS] < COMMAND, or count.py end NAME")
     if not sys.argv[4:] or sys.argv[4].isdigit():
         try: main(*sys.argv[1:4], *map(int, sys.argv[4:]))
         except Exception:  # not status 1, which would be a verdict

@@ -90,10 +90,16 @@ class Count(unittest.TestCase):
         p = self.start(*a, **k)
         return p.communicate()[0], p.returncode
 
-    def the_way_to_end_it(self, out, rc):
-        way = re.search(r"kill -KILL -- -\d+$", out)
+    def the_way_to_end_it(self, out, rc):  # as it says it
+        way = re.search(r'python3 -I "\$S/count.py" end \w+$', out)
         self.assertEqual((rc, "has outlived it" in out, bool(way)), (3, True, True), out)
-        return way[0]
+        return f'S="{self.S}"; {way[0]}'
+
+    def begun(self, name):  # waits for the command of a run
+        for _ in range(300):
+            if os.path.exists(f"{self.S}/logs/{name}/started"): return time.sleep(0.5)
+            time.sleep(0.1)
+        self.fail(f"no run of {name} has begun")
 
     def runs(self, name):
         return Path(f"{self.S}/logs/{name}/runs.txt").read_text().splitlines()
@@ -203,14 +209,14 @@ class Count(unittest.TestCase):
 
     def test_a_run_that_outlives_the_count_has_its_own_end(self):
         self.clones("F1", "import time; time.sleep(4)", "import time; time.sleep(4)")
-        p = self.start("F1"); time.sleep(3); p.kill(); p.wait(); time.sleep(5)
+        p = self.start("F1"); self.begun("F1"); p.kill(); p.wait(); time.sleep(5)
         p = self.start("F1"); time.sleep(3); p.terminate(); p.communicate()
         self.assertEqual([r.split()[2] for r in self.runs("F1")], ["0"])
 
     def test_a_run_that_outlives_the_count_and_is_ended_by_a_signal_is_made_again(self):
         for name, env in (("F1", {"BT_BOX": "agreed"}), ("F2", {})):
             self.clones(name, "import time; time.sleep(60)", "import time; time.sleep(60)")
-            p = self.start(name, env=env); time.sleep(4); p.kill(); p.wait()
+            p = self.start(name, env=env); self.begun(name); p.kill(); p.wait()
             out, rc = self.count(name, env=env)
             self.the_way_to_end_it(out, rc)
             self.sh("for p in $(pgrep -f 'python3 -I t[.]py'); do case $(readlink /proc/$p/cwd) in \"$PWD\"/*) kill $p ;; esac; done; sleep 1")  # not that way
@@ -220,7 +226,7 @@ class Count(unittest.TestCase):
 
     def test_a_run_that_outlives_the_count_has_a_time_limit_too(self):
         self.clones("F1", "import time; time.sleep(8)", "import time; time.sleep(8)")
-        p = self.start("F1", limit=5); time.sleep(3); p.kill(); p.wait(); time.sleep(8)
+        p = self.start("F1", limit=5); self.begun("F1"); p.kill(); p.wait(); time.sleep(8)
         p = self.start("F1", limit=5); time.sleep(3); p.terminate(); p.communicate()
         self.assertEqual(self.runs("F1")[0].split()[2], "none")
 
@@ -234,8 +240,28 @@ class Count(unittest.TestCase):
         long = f"{random.uniform(90, 99):.6f}"
         self.clones("F1", "", "")
         p = self.start("F1", env={"BT_BOX": "agreed"}, command=f"trap '' TERM; sleep {long}")
-        time.sleep(4); p.terminate(); time.sleep(0.4); p.terminate(); out = p.communicate()[0]
+        self.begun("F1"); p.terminate(); time.sleep(0.4); p.terminate(); out = p.communicate()[0]
         self.assertEqual((p.returncode, "NOT FINISHED: cut short" in out, self.sh(f"pgrep -xf 'sleep {long}' | wc -l").strip()), (3, True, "0"), out)
+
+    def test_what_is_ended_and_what_is_not(self):
+        self.clones("F1", "import time; time.sleep(60)", "import time; time.sleep(60)")
+        end = f'python3 -I "{self.S}/count.py" end F1; echo "status $?"'
+        self.assertIn("NOTHING ENDED", self.sh(end))
+        p = self.start("F1", env={"BT_BOX": "agreed"}); self.begun("F1")
+        out = self.sh(end)  # its count.py runs
+        self.assertEqual(("still running" in out, "status 2" in out, p.poll()), (True, True, None), out)
+        p.kill(); p.wait()
+        os.mkdir(self.d + "/no ps"); Path(self.d + "/no ps/ps").write_text("#!/bin/sh\nexit 127\n"); os.chmod(self.d + "/no ps/ps", 0o755)
+        out, rc = self.count("F1", env={"BT_BOX": "agreed", "PATH": self.d + "/no ps:" + os.environ["PATH"]})
+        self.assertEqual((rc, "this count is running, or a run that outlived it is" in out), (3, True), out)
+        out = self.sh(end)
+        self.assertEqual(("ENDED. " in out, "status 0" in out), (True, True), out)
+        self.assertIn("NOTHING ENDED", self.sh(end))
+
+    def test_a_time_limit_before_the_command_is_said(self):
+        self.clones("F1", "", "")
+        out, rc = self.count("F1", limit=0)
+        self.assertEqual((rc, "did not come to the command in 0 seconds" in out), (2, True), out)
 
     def test_another_box_and_two_counts_at_once(self):
         self.clones("F1", FLAKY.format(0.5), FLAKY.format(0))
