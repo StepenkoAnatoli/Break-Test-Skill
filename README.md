@@ -16,7 +16,17 @@ For Claude Code, in all your projects:
 git clone https://github.com/StepenkoAnatoli/Break-Test-Skill ~/.claude/skills/break-test
 ```
 
-For one project, clone it anywhere else and copy the folder to `.claude/skills/break-test` in that project. For another agent, put it where that agent looks for skills. To update a clone: `git -C ~/.claude/skills/break-test pull`.
+To update it: `git -C ~/.claude/skills/break-test pull`.
+
+For one project, copy the skill without the clone's own `.git`, and commit the copy, so that everybody who works on the project has it:
+
+```sh
+git clone https://github.com/StepenkoAnatoli/Break-Test-Skill ../Break-Test-Skill
+mkdir -p .claude/skills/break-test
+cp -R ../Break-Test-Skill/SKILL.md ../Break-Test-Skill/references ../Break-Test-Skill/scripts .claude/skills/break-test/
+```
+
+For another agent, put the folder where that agent looks for skills.
 
 ## Use
 
@@ -41,24 +51,28 @@ There are three sizes. The agent picks one and tells you which. Your word wins.
 ## What it tries
 
 - **The project's surroundings:** a clean checkout, the lockfile and install, generated files, other toolchain versions, missing environment variables, test order, flaky tests, time zone and language, no network, permissions, small limits, outdated dependencies.
-- **What the change claims:** for a change in how the code behaves, a second reader writes down how each claim could be false. This reader has not seen the agent's reasoning. The agent then tries to make each case happen.
+- **What the change claims:** for a change in how the code behaves, a second reader writes down how each claim could be false. This is a separate agent, where yours can start one, so it does not share the first one's reasoning. The agent then tries to make each case happen.
 
-A failure counts only after a command has shown it. A fix stays only if it removes that failure and breaks nothing that passed before. For a test that fails only sometimes, a few lucky passes are not enough. The agent never weakens a test to get a green result.
+A failure counts only after a command has shown it. A fix stays only if it removes that failure and breaks nothing that passed before. For a test that fails only sometimes, a few lucky passes are not enough: the agent compares 30 runs with the fix and 30 without. The agent never weakens a test to get a green result.
 
 ## How your work is protected
 
 - Your own copy of the project is not the test ground. The run works in clones, and hands fixes over as a new branch.
-- On Linux, the clones run in a protected environment. A run there cannot write your files, your tools or your copy of the project.
-- The agent asks before anything that could reach a real service, use your credentials or Docker, or take very long.
+- On Linux, the clones run in a protected environment. A run there cannot write in your home directory, your tools or your copy of the project.
+- The agent asks before anything that could reach a real service, copy your `.env`, use Docker, or take very long.
 
-This guards against accidents, not against hostile code: a run can still read what you can read, and use the network.
+This guards against accidents, not against hostile code. A run can still
+
+- read what you can read, and use the network;
+- write in the machine's temporary directories (`/tmp`, `/var/tmp`, `/run`), where a running copy of your project can have files;
+- reach a service that runs on your machine. The agent looks for those first, and asks.
 
 ## What you need
 
 | | |
 |---|---|
-| Linux with GNU tools and util-linux | everything works |
-| macOS, most containers | the protected environment cannot be made there; the agent says so and asks before it runs anything |
+| Linux with GNU tools and util-linux, as root or where you may make user namespaces | everything works |
+| macOS, most containers, and a Linux that restricts user namespaces (Ubuntu does, from 23.10 on, for ordinary users) | the protected environment cannot be made. The agent says so, and asks before it runs anything, unless the machine is a throwaway one that holds nothing of yours |
 | Windows | not tried; the scripts need a Linux shell, such as WSL's |
 
 You need Git and Python 3, and [`gh`](https://cli.github.com) for pull requests. [Fetchproof](https://github.com/StepenkoAnatoli/Fetchproof) is optional. With it, the agent backs statements about other tools with a fetched page. Without it, the agent marks them as unverified.

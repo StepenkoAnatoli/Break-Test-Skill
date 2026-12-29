@@ -43,15 +43,54 @@ look for what else differs between them (a warm cache, the machine's load, the t
 `2 3 1 3` gives `0.5`, `20 30 18 30` gives `0.3946` (a fall, unresolved), and `3 3 0 3` gives `0.05`, the least that
 three runs of each can give.
 
-The same test judges a fix for a failure that comes only in some runs (SKILL.md, section 4, step 4). A of N and B of M are then the
-runs that failed, before the fix and with it, and `weakened` says that luck does not explain the fall: `3 20 0 33` gives `0.0487`,
-`3 20 0 32` still `0.0516 not shown`. Settle the number of runs before they start, and count every one of them.
-
 Extended once, to 60 of each, when the first 30 leave a fall unresolved, the comparison finds a true fall from 9 in 10
 to 1 in 2, or from 2 in 3 to 1 in 3, more than 19 times in 20, and one from 5 in 10 to 4 in 10 about 3 times in 10
 (computed exactly). A check that did not change is called weakened about 1 time in 20 and left unresolved about 1 time
 in 4. That is for each such check: with three of them, about 6 in 10 fixes that change nothing leave at least one
 unresolved. No fall in the counts is therefore no proof that there is none: report the counts.
+
+## A failure that comes only in some runs
+
+One pass, or three, says little about it: a test that fails in 3 of 20 runs passes twice in a row 72% of the time. So count. "The
+same failure" is one with the repro's line of output, but for what changes from run to run (a time, a path, a port, an id).
+
+**Is it gone with a fix?** Count after the gate and before the commit (SKILL.md, section 4, step 6), in two new clones that differ by the fix alone:
+
+```sh
+FX="$S/fix/clone"  # pinned-branch setup: "$S/probe/clone". The fix is in its files, and not committed yet
+( FIX=$FX HEAD_SHA=$(git -C "$FX" rev-parse HEAD) && mkclone plain/clone && mkclone fixed/clone ) && export FX && boxed <<'END'
+cd "$FX" && export GIT_INDEX_FILE="$S/count.index" && git read-tree HEAD &&  # an index of its own: nothing is staged there
+  git add -A -- FILES && git diff --cached --binary --no-ext-diff HEAD > "$S/count.patch" && unset GIT_INDEX_FILE &&  # FILES: every
+  [ -s "$S/count.patch" ] && git -C "$S/fixed/clone" apply "$S/count.patch" && git -C "$S/fixed/clone" status --short  # file of the fix
+END
+```
+
+Set both clones up. Then, with the project's own command for `REPRO` and a pattern for the line of output for `LINE`:
+
+```sh
+boxed <<'END'
+mkdir -p "$S/logs/count"; for i in $(seq 101 130); do for c in plain fixed; do rc=0  # 30 more of each: seq 131 160
+  (cd "$S/$c/clone" && fresh && REPRO) > "$S/count.log" 2>&1 || rc=$?; mv "$S/count.log" "$S/logs/count/$c.$i.rc$rc"; done; done
+cd "$S/logs/count" && for c in plain fixed; do echo "$c: $(ls | grep -c "^$c[.]") runs, $(ls | grep -c "^$c[.].*[.]rc0$") passed," \
+  "$(grep -lE -e 'LINE' "$c".* | wc -l) show the failure"; done
+END
+```
+
+The fix is verified when all 30 runs of `fixed` passed, and at least 5 of the 30 runs of `plain` show the failure. With fewer than 5, do 30 more
+of each, once: all 60 of `fixed` passed, and at least 5 of the 60 of `plain`.
+
+Otherwise nothing is shown: the failure came with the fix, or too seldom without it, or a run of `fixed` failed in another way. Leave the fix out
+then, as a patch with the report, with both counts and the line of output. A failure that never came a second time is reported as seen once in
+N runs. Where the runs would take more than about 15 minutes in all, ask first (SKILL.md, *Decisions that are the user's*). Without a yes,
+report the failure with the counts that there are, and leave the fix out.
+
+**Does a probe's condition cause it?** The same count on the untouched code, with the condition in one clone and not in the other. It does where
+the failure comes less often without it than chance explains, by the test above (`weakened`).
+
+What the count of a fix shows: a fix that does nothing passes about 1 time in 100, and a real fix for a failure that comes in 15% of the runs passes 96 times
+in 100 (computed exactly). It does not show that the failure can never come: after 30 clean runs, one that is left in up to 10% of the runs is
+not excluded, after 60 one in up to 5%. The report says so. If the same failure comes in any later run with the fix, the gate's or the final
+one's, the fix is no longer verified: section 2's rule for intermittent failures is not for the test that the fix was made for.
 
 ## Timezone, locale, bare environment, limits
 

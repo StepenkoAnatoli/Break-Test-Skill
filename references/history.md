@@ -12,7 +12,7 @@ Section 3A is provisional. A pilot on two old heads of the pull request it came 
 
 The facts that the first run closed through Fetchproof: what npm 11 does with an install script its policy does not name, what esbuild's postinstall does and whether skipping it matters on another platform, and what `engine-strict` enforces. Each had shaped a finding's cause or a recommendation, and each was closed from the owner's pages in about fifteen minutes with a keyless transport that spent nothing.
 
-Revised on 2026-12-29: a fix for a failure that comes only in some runs needs as many passes as luck does not explain (section 4, step 4; before, two passes were enough, which a test that fails in 3 of 20 runs gives 72% of the time without a fix). The idea of a failure shown twice with the same line of output comes from pull request #2 of the Break-Test-Skill repository; the definition of *repro* and two rules written as lists, from its #1.
+Revised on 2026-12-29: a failure that comes only in some runs is told from others first (section 3, the control), and a fix for it is judged by 30 runs with it and 30 without, alternating (`probes.md`; before, two passes were enough, which a test that fails in 3 of 20 runs gives 72% of the time without a fix). The idea of a failure shown twice with the same line of output comes from pull request #2 of the Break-Test-Skill repository; the definition of *repro* and two rules written as lists, from its #1.
 
 Revised on 2026-12-23: section 3A's status paragraph now gives the seven-head benchmark's result (`research/2026-12-03-benchmark-7/scores.md` in the skills repository, branch `claude/break-test-benchmark-7`) instead of saying that it had not been run. No procedure changed.
 

@@ -14,7 +14,7 @@ The agent first reads how your project is built. Before it runs anything of your
 - May it copy a local `.env` into the clones? Test values are better than real ones.
 - May it run steps that use Docker, or a service of yours that is already running?
 - May a run go ahead that could reach a real service: a deployment, a production database, a paid API, email?
-- Where the protected environment cannot be made (macOS, most containers): may it run at all?
+- Where the protected environment cannot be made (macOS, most containers, newer Ubuntu versions): may it run at all? On a throwaway machine that holds nothing of yours, it does not ask this.
 
 Without an answer it leaves that part out and says so.
 
@@ -30,7 +30,7 @@ Without an answer it leaves that part out and says so.
 ## 4. What you get
 
 - **A report:** each finding with its command, what is fixed, what was not tried, and which risks are left for you to decide.
-- **A branch `break-test/DATE`** in your repository with one commit for each fix. Your current branch and your files are not changed. To look at it: `git diff main...break-test/DATE`. To throw it away: `git branch -D break-test/DATE`.
+- **A branch `break-test/DATE`** in your repository, with one commit for each fix and then the report. Your current branch and your files are not changed. The report has the commands to look at the branch and to throw it away.
 
 Some fixes need your decision: a new dependency, a version change, another behaviour, a security setting. The agent describes these in the report and does not make them.
 
