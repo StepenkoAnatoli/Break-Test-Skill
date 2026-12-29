@@ -1,6 +1,6 @@
 # Recipes for the environment probes
 
-Each runs in the box, in a clone that is set up, `fresh` first. Words in capitals are the project's own (`PREPARE`, `GENERATOR`), and
+Each runs in the box, in a clone that is set up, `fresh` first (the two blocks of the count, below, are run outside it, and open it themselves). Words in capitals are the project's own (`PREPARE`, `GENERATOR`), and
 vitest stands for its test runner. Read the section of the probe you are at.
 
 ## Order and flakiness
@@ -71,35 +71,40 @@ project's own command for `REPRO`, which ends with the test's own status (no pip
 of output (an extended regular expression, without a `'`):
 
 ```sh
-F=F3 N=1 && export F c && mkdir -p "$S/logs/$F" && mkdir "$S/logs/$F/$N" && {  # 30 more of each: N=2
+F=F3 N=1 && export F c && mkdir -p "${S:?}/logs/$F" && mkdir "$S/logs/$F/$N" && {  # 30 more of each: N=2
   for i in $(seq 1 30); do for c in $(python3 -I -c 'import random; print(*random.sample(["plain", "fixed"], 2))'); do rc=0
     boxed > "$S/$F.log" 2>&1 <<'END' || rc=$?
-cd "$S/$F-$c/clone" && fresh && REPRO
+cd "$S/$F-$c/clone" && unset F c && fresh && REPRO
 END
     mv "$S/$F.log" "$S/logs/$F/$N/$c.$i.rc$rc"; done; done
   (cd "$S/logs/$F" && for c in plain fixed; do echo "$c: $(ls ./* | grep -c "^${c}[.]") runs, $(ls ./* | grep -c "^${c}[.].*[.]rc0$") passed," \
-    "$(grep -rlE -e 'LINE' . | grep -c "/${c}[.]") show the failure"; done); }
+    "$(grep -rlE -e 'LINE' . | grep -c "/${c}[.]") show the failure, $(grep -rlE -e 'LINE' . | grep -c "/${c}[.].*[.]rc0$") of them passed"; done); }
 ```
 
-The fix is verified when all 30 runs of `fixed` passed and none of them shows the failure, and at least 5 of the 30 runs of `plain` show it. With
-fewer than 5, do 30 more of each, once: all 60 of `fixed` passed without it, and at least 5 of the 60 of `plain` show it. A run that shows the
-failure and passed all the same means that `REPRO` hides it: correct it, and count again under another name.
+The count is passed when all 30 runs of `fixed` passed and none of them shows the failure, and at least 5 of the 30 runs of `plain` show it.
+With fewer than 5, do 30 more of each, once: all 60 of `fixed` passed without it, and at least 5 of the 60 of `plain` show it. A run that
+shows the failure and passed all the same means that `REPRO` hides it: correct it, and count again under another name. Where the count may
+outlast the time limit on your commands, run it in the background. One that was cut short is void: `mv "$S/logs/F3" "$S/logs/F3-void"`, and
+count again from the start.
 
-Otherwise nothing is shown: the failure came with the fix, or too seldom without it, or a run of `fixed` failed in another way. Leave the fix out
-then: take it out of `$FX`, and hand it over as a patch (`$S/$F.patch`) with the report, with both counts and the line of output. A failure that
-never came a second time is reported as seen once in N runs. Where the runs would take more than about 15 minutes in all, ask first (SKILL.md,
-*Decisions that are the user's*). Without a yes, report the failure with the counts that there are, and leave the fix out.
+Otherwise nothing is shown: the failure came with the fix, or too seldom without it, or a run of `fixed` failed in another way. Leave the
+fix out then: `boxed git -C "${S:?}/fix/clone" apply -R "$S/F3.patch"` takes it out of the clone (pinned-branch setup: `probe/clone`), and a
+copy of the patch goes with the report, with both counts and the line of output. A failure that never came a second time is reported as seen
+once in N runs. Where the runs would take more than about 15 minutes in all, ask first (SKILL.md, *Decisions that are the user's*). Without
+a yes, report the failure with the counts that there are, and leave the fix out.
 
-**Does a probe's condition cause it?** The same count on the untouched code, under a name of its own, with the condition in one clone and not in the other. It does
-where the failure comes less often without it than chance explains, by the test above: `weakened`, with the runs that show the failure under the
-condition as A, and those without it as B.
+**Does a probe's condition cause it?** The same count on the untouched code, under a name of its own: the two `mkclone` alone, no patch, and
+the condition in the runs of `plain` only (a variable, for example, by a line before the `cd`: `[ "$c" = fixed ] || export TZ=Asia/Tokyo`).
+It does where the failure comes less often without it than chance explains, by the test above: `weakened`, with the runs that show the
+failure under the condition as A, and those without it as B.
 
-What the count of a fix shows: a fix that does nothing passes about 1 time in 100, and a real fix for a failure that comes in 15% of the runs passes 96 times
-in 100 (computed exactly). The two take turns in a random order, since a failure can come in every second run, by what the run before left in
-`/tmp` or the home. Such a failure can also come in a run of `fixed` by what one of `plain` left: then a real fix is not shown, and is left out. The count does not
-show that the failure can never come: after 30 clean runs, one that is left in up to 10% of the runs is
-not excluded, after 60 one in up to 5%. The report says so. If the same failure comes in any later run with the fix, the gate's or the final
-one's, the fix is no longer verified: revert its commit, as after a recheck that fails, and report it with those left out. Section 2's rule for
+What the count of a fix shows: a fix that does nothing passes about 1 time in 100, and a real fix for a failure that comes in 15% of the
+runs passes 96 times in 100 (computed exactly). The two take turns in a random order, since a failure can come in every second run, by what
+the run before left in `/tmp` or the home. Such a failure can also come in a run of `fixed` by what one of `plain` left: then a real fix is
+not shown, and is left out. So it is for a failure that needs what an earlier run left running, since each box ends what was started in it.
+The count does not show that the failure can never come: after 30 clean runs, one that is left in up to 10% of the runs is not excluded,
+after 60 one in up to 5%. The report says so. If the same failure comes in any later run with the fix, the gate's or the final one's, the
+fix is no longer verified: revert its commit, as after a recheck that fails, and report it with those left out. Section 2's rule for
 intermittent failures is not for the test that the fix was made for.
 
 ## Timezone, locale, bare environment, limits
