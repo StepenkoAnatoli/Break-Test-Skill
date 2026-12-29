@@ -6,7 +6,7 @@
 #     (with, without), and brings the condition about in `with` alone
 #   SECONDS (600): a run that takes longer is stopped, and counts as one that did not end, which its log then says
 # NAME is one count's own. The same command again goes on with a count that was cut short, and repeats the verdict of one that was not.
-# In $S/logs/NAME: runs.txt, a log for each run, and what `fresh` found changed in the clone since its first run (.left)
+# In $S/logs/NAME: runs.txt, a log for each run, and the files that had changed in its clone when it began (.files)
 # Exit: 0 SHOWN; 1 NOT SHOWN; 2 VOID, or it could not go on; 3 NOT FINISHED
 import fcntl, json, math, os, random, re, signal, subprocess, sys, time, traceback
 
@@ -49,7 +49,7 @@ def judge(runs, kind, first, second):  # runs: (arm, number, end, shown), as the
     if n == 30: return None
     if often:
         start = one.index(True) + 1
-        return "NOT SHOWN", (f"the failure depends on what the runs before left: it came first in {first}.{start:02d}, and then in {a - 1} of the {n - start} runs"
+        return "NOT SHOWN", (f"the failure seems to depend on what the runs before left: it came first in {first}.{start:02d}, and then in {a - 1} of the {n - start} runs"
                              f" of {first} after it, in {groups(one)} group{'s'[:groups(one) > 1]} in all. Those are not {a} events")
     return "NOT SHOWN", (f"the failure came in only {a} of {n} runs without the fix, too seldom to say that it is gone" if kind == "fix" else
                          f"it is not clearly more frequent under the condition: chance alone gives this {chance(a, n, b, n):.2g} of the time")
@@ -66,6 +66,10 @@ def tally(runs, arms):
 def stop(code, text):
     print(text, flush=True)
     sys.exit(code)
+
+
+# the shell around each run. Without a box, its last command ends what the run left in the process group, and itself: while it runs, the group is its own
+OUTER = """. "$0/layout.sh" && { boxed < "$0/logs/$1/run.sh"; echo "$?" > "$0/logs/$1/ended"; [ "${BT_BOX-}" != agreed ] || kill -KILL 0; }"""
 
 
 def put(path, text):  # whole, or not at all
@@ -94,9 +98,11 @@ def main(kind, name, line, limit=600):
     what, said = json.dumps([kind, line, command]), f"{L}/what.json"
     if not os.path.exists(said): put(said, what)
     if open(said).read() != what: stop(2, f"NOT RUN: {name} is the name of another count, with another command or LINE: take a new name, and new clones")
-    done, now, started = L + "/runs.txt", L + "/now.json", L + "/started"  # now: the run that has begun, kept while it has no end, and touched each
-    # second with the time that it has had; started: made in the box, just before the command
-    rows = [r.split() for r in open(done) if r.endswith("\n")] if os.path.exists(done) else []
+    done, now = L + "/runs.txt", L + "/now.json"  # now: the run that has begun, with the time that it has had, kept while it has no end here
+    started, ended = L + "/started", L + "/ended"  # made in the box, just before the command; and after it, with its status
+    said = open(done).read() if os.path.exists(done) else ""
+    if not said.endswith("\n"): put(done, said[:said.rfind("\n") + 1])  # half a line, by a full disk or a power cut: that run is made again
+    rows = [r.split() for r in said.split("\n")[:-1]]
     runs, longest = [(r[0], int(r[1]), r[2], r[3] == "shown") for r in rows], max([float(r[4]) for r in rows], default=0)
 
     def record(arm, i, end, took):
@@ -113,26 +119,32 @@ def main(kind, name, line, limit=600):
         except (OSError, ValueError): return None
         return (arm, i, had) if (arm, i) not in {r[:2] for r in runs} and os.path.exists(started) else None
 
-    def kill(p):
+    def status():  # of a run that ended by itself, or None
+        said = open(ended).read().strip() if os.path.exists(ended) else ""
+        return said if said.isdigit() else None
+
+    def kill(p):  # before the wait: once its leader has been waited for, the group's number can come to be another's
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try: os.killpg(p.pid, sig)
-            except ProcessLookupError: pass
-            try: p.wait(2)
-            except subprocess.TimeoutExpired: pass
+            except (ProcessLookupError, PermissionError): break  # macOS says the second of a group that has ended
+            if sig == signal.SIGTERM: time.sleep(1)
+        p.wait()
 
     def run(arm, i, before):
         base, waited = f"{L}/{arm}.{i:02d}", 0
         with open(L + "/run.sh", "w") as f:
-            f.write(f'cd "$BT_S/{name}-{arm}/clone" && fresh 2> "$BT_S/logs/{name}/{arm}.{i:02d}.left" && : > "$BT_S/logs/{name}/started" || exit 125\n'
-                    f"exec {lock.fileno()}>&-; unset F FX; export BT_ARM={arm}\n{command}")
+            f.write(f'cd "$BT_S/{name}-{arm}/clone" && l="$BT_S/logs/{name}" && fresh 2> "$l/{arm}.{i:02d}.left" && {{ [ ! -e .git/break-test-ran.left ] ||\n'
+                    f'  cp .git/break-test-ran.left "$l/{arm}.{i:02d}.files"; }} && : > "$l/started" || exit 125\n'
+                    f"exec {lock.fileno()}>&-; unset F FX l; export BT_ARM={arm}\n{command}")
         while True:
-            if os.path.exists(started): os.remove(started)
+            for f in (started, ended):
+                if os.path.exists(f): os.remove(f)
             put(now, json.dumps([arm, i, before]))
             began = time.monotonic()  # it does not go on while the machine sleeps
             if os.path.exists(base + ".log"): os.remove(base + ".log")  # a file of its own: what a killed count left running can still write there
             with open(base + ".log", "wb") as log:
-                p = subprocess.Popen(["sh", "-c", '. "$0/layout.sh" && boxed < "$0/logs/$1/run.sh"', S, name], cwd=S, stdin=subprocess.DEVNULL,
-                                     stdout=log, stderr=log, start_new_session=True, pass_fds=(lock.fileno(),))
+                p = subprocess.Popen(["sh", "-c", OUTER, S, name], cwd=S, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                     start_new_session=True, pass_fds=(lock.fileno(),))
                 end = None
                 try:
                     while end is None:
@@ -143,6 +155,7 @@ def main(kind, name, line, limit=600):
                 finally:
                     if end in (None, "none"): kill(p)
                 if end == "none": log.write(f"\ncount.py: stopped after {limit} seconds: it did not end\n".encode())
+            if end != "none": end = status() or end
             if os.path.exists(started): return record(arm, i, end, time.monotonic() - began)
             os.remove(now)
             text = "".join(open(f, errors="replace").read() for f in (base + ".log", base + ".left") if os.path.exists(f))
@@ -150,13 +163,17 @@ def main(kind, name, line, limit=600):
             if not waited: print("waiting: another box of this run is open", flush=True)
             waited += 2; time.sleep(2)
 
-    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        if signal.getsignal(s) != signal.SIG_IGN:  # as nohup has it
-            signal.signal(s, lambda *_: stop(3, "NOT FINISHED: cut short. The same command again goes on from here"))
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):  # one that is ignored here (nohup, or & in a script) is caught and does
+        # nothing: the runs would have it ignored too, and a test of the project's can send it
+        signal.signal(s, (lambda *_: None) if signal.getsignal(s) == signal.SIG_IGN else
+                      (lambda *_: stop(3, "NOT FINISHED: cut short. The same command again goes on from here")))
     again = cut()
     if again:  # was it one that would not have ended?
         arm, i, had = again
-        if had > limit or longest and had > max(10, 3 * longest):
+        if status() not in (None, "137"):  # it outlived this script, and ended by itself: 137 is what endbox gives
+            record(arm, i, status(), had)
+            again = None
+        elif had > limit or longest and had > max(10, 3 * longest):
             print(f"{arm}.{i:02d} was cut short after {had:.0f} seconds" + (f", where no other run took more than {longest:.0f}" if longest else "") +
                   ": it counts as one that did not end")
             record(arm, i, "none", 0)
@@ -181,5 +198,5 @@ if __name__ == "__main__":
         try: main(*sys.argv[1:4], *map(int, sys.argv[4:]))
         except Exception:  # not status 1, which would be a verdict
             traceback.print_exc()
-            stop(2, "NOT FINISHED: no verdict, by the error above")
+            stop(2, "NO VERDICT, by the error above")
     stop(2, "SECONDS: a number")

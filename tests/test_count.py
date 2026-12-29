@@ -45,7 +45,9 @@ class Judge(unittest.TestCase):
         for g in (stays(0.02, 1), stays(0.02, 0.9), stays(0.01, 0.9), again(0.03, 0.8), again(0.02, 0.9)):
             self.assertLess(self.rate("fix", g, g, 2000), 0.045)
             self.assertLess(self.rate("condition", g, g, 2000), 0.06)
-        self.assertLess(self.rate("fix", stays(0.05, 0.5), stays(0.05, 0.5)), 0.08)
+        worst = stays(0.02, 0.2)  # of the patterns tried: what references/probes.md says
+        self.assertLess(self.rate("fix", worst, worst), 0.16)
+        self.assertLess(self.rate("condition", worst, worst), 0.18)
 
     def test_a_condition(self):
         self.assertGreater(self.rate("condition", fails(0.4), fails(0)), 0.97)
@@ -120,7 +122,7 @@ class Count(unittest.TestCase):
         self.clones("F1", once, "")
         out, rc = self.count("F1")
         self.assertEqual((rc, "it came first in plain.10, and then in 50 of the 50 runs of plain after it, in 1 group in all" in out), (1, True), out)
-        self.assertIn("CHANGED IN THE CLONE", Path(f"{self.S}/logs/F1/plain.11.left").read_text())
+        self.assertIn("./.n", Path(f"{self.S}/logs/F1/plain.11.files").read_text())
 
     def test_a_run_that_does_not_end(self):
         self.clones("F1", FLAKY.format(0.5), "import time; time.sleep(99)")
@@ -176,10 +178,29 @@ class Count(unittest.TestCase):
         self.assertEqual((rc, "SECONDS" in out), (2, True), out)
         L = Path(f"{self.S}/logs/F1"); L.mkdir(parents=True); (L / "now.json").write_text(""); (L / "runs.txt").write_text("plain 1 x\n")
         out, rc = self.count("F1")
-        self.assertEqual((rc, "no verdict, by the error above" in out), (2, True), out)
+        self.assertEqual((rc, "NO VERDICT, by the error above" in out), (2, True), out)
         (L / "runs.txt").write_text("plain 1")  # half a line, and an empty now.json: a full disk, or a power cut
-        out, rc = self.count("F1")
-        self.assertEqual((rc, "VOID: " in out), (2, True), out)
+        for _ in "12":
+            out, rc = self.count("F1")
+            self.assertEqual((rc, "VOID: " in out), (2, True), out)
+
+    def test_a_run_gets_the_signals_that_a_background_job_ignores(self):
+        self.clones("F1", "print('boom')", "")  # the first run of plain ends the count
+        out = self.sh(f'cd "{self.d}" && {{ nohup "{sys.executable}" -I "{self.S}/count.py" fix F1 boom <<< "python3 -I t.py; grep SigIgn /proc/self/status" > out 2>&1 & }}; wait; cat out "{self.S}"/logs/F1/plain.01.log')
+        self.assertEqual(int(re.search(r"SigIgn:\s*(\w+)", out)[1], 16) & 0b111, 0, out)
+
+    def test_what_a_run_leaves_running_is_ended_without_a_box_too(self):
+        leaves = "import subprocess; subprocess.Popen(['sleep', '97.5']); print('boom')\n"
+        for name, env in (("F1", {"BT_BOX": "agreed"}), ("F2", {})):
+            self.clones(name, leaves, leaves)
+            out, rc = self.count(name, env=env)
+            self.assertEqual((rc, "VOID" in out, self.sh("pgrep -f 'sleep 97[.]5' | wc -l").strip()), (2, True, "0"), out)
+
+    def test_a_run_that_outlives_the_count_has_its_own_end(self):
+        self.clones("F1", "import time; time.sleep(4)", "import time; time.sleep(4)")
+        p = self.start("F1"); time.sleep(3); p.kill(); p.wait(); time.sleep(5)
+        p = self.start("F1"); time.sleep(3); p.terminate(); p.communicate()
+        self.assertEqual([r.split()[2] for r in self.runs("F1")], ["0"])
 
     def test_another_box_and_two_counts_at_once(self):
         self.clones("F1", FLAKY.format(0.5), FLAKY.format(0))
