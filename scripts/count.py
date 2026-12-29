@@ -6,14 +6,24 @@
 #     (with, without), and brings the condition about in `with` alone
 #   SECONDS (600): a run that takes longer is stopped, and counts as one that did not end, which its log then says
 # NAME is one count's own. The same command again goes on with a count that was cut short, and repeats the verdict of one that was not.
-# In $S/logs/NAME: runs.txt, a log for each run, and what `fresh` found that the runs before had left in the clone (.left)
-# Exit: 0 SHOWN; 1 NOT SHOWN; 2 VOID, or nothing was run; 3 NOT FINISHED
-import fcntl, json, os, random, re, signal, subprocess, sys, time
-from math import comb
+# In $S/logs/NAME: runs.txt, a log for each run, and what `fresh` found changed in the clone since its first run (.left)
+# Exit: 0 SHOWN; 1 NOT SHOWN; 2 VOID, or it could not go on; 3 NOT FINISHED
+import fcntl, json, math, os, random, re, signal, subprocess, sys, time, traceback
 
 
 def chance(a, n, b, m):  # a one-sided Fisher exact test: how often chance alone gives a fall at least as large as from A of N to B of M
-    return sum(comb(m, k) * comb(n, a + b - k) for k in range(b + 1) if k <= a + b) / comb(n + m, a + b)
+    return sum(math.comb(m, k) * math.comb(n, a + b - k) for k in range(b + 1) if k <= a + b) / math.comb(n + m, a + b)
+
+
+def groups(shown): return sum(x and not (i and shown[i - 1]) for i, x in enumerate(shown))
+
+
+def bunched(shown):  # do the failures depend on what the runs before left? Then many of them are one event. Two tests, each at 1 in 40: the first
+    # failure comes late for the number that follow it (one that stays), or the failures stand in too few groups (one that comes again at once)
+    n, a = len(shown), sum(shown)
+    late = math.comb(n - shown.index(True), a) / math.comb(n, a)
+    few = sum(math.comb(a - 1, k - 1) * math.comb(n - a + 1, k) for k in range(1, groups(shown) + 1)) / math.comb(n, a)
+    return min(late, few) <= 0.025
 
 
 def judge(runs, kind, first, second):  # runs: (arm, number, end, shown), as they came. The verdict and why, or None: go on
@@ -25,18 +35,22 @@ def judge(runs, kind, first, second):  # runs: (arm, number, end, shown), as the
                             " of a run that passes: correct it, and count again under another name")
         if kind == "fix" and r[0] == second and r[2] != "0":
             return "NOT SHOWN", f"with the fix, {name(r)} {ended(r)}" + (", and shows the failure" if r[3] else ", without the failure's line")
-    one, two = ([r for r in runs if r[0] == arm] for arm in (first, second))
+        if kind == "condition" and r[2] != "0" and not r[3]:  # it may not have come as far as the failure
+            return "VOID", (f"{name(r)} {ended(r)}, without the failure's line: the two do not differ by the condition alone, or LINE does not cover the"
+                            " failure. Correct it, and count again under another name")
+    one, two = ([r[3] for r in runs if r[0] == arm] for arm in (first, second))
     n = min(len(one), len(two))
     if n not in (30, 60) or len(runs) != 2 * n: return None
-    a, b = (sum(r[3] for r in arm) for arm in (one, two))
-    if (a >= 5 if kind == "fix" else chance(a, n, b, n) <= 0.05):
-        start = next(k for k, r in enumerate(one) if r[3])
-        if all(r[3] for r in one[start:]):  # one event, not many: no two runs after it are independent
-            return "NOT SHOWN", (f"from {name(one[start])} on, every run of {first} shows the failure: it stays in the clone once it has come, or it comes"
-                                 " every time")
+    a, b = sum(one), sum(two)
+    often = a >= 5 if kind == "fix" else chance(a, n, b, n) <= 0.05
+    if often and not bunched(one):
         return "SHOWN", (f"gone with the fix in {n} runs, though one that is left in up to {100 * (1 - 0.05 ** (1 / n)):.0f}% of the runs is not excluded"
                          if kind == "fix" else f"the condition makes it more frequent: chance alone gives this {chance(a, n, b, n):.2g} of the time")
     if n == 30: return None
+    if often:
+        start = one.index(True) + 1
+        return "NOT SHOWN", (f"the failure depends on what the runs before left: it came first in {first}.{start:02d}, and then in {a - 1} of the {n - start} runs"
+                             f" of {first} after it, in {groups(one)} group{'s'[:groups(one) > 1]} in all. Those are not {a} events")
     return "NOT SHOWN", (f"the failure came in only {a} of {n} runs without the fix, too seldom to say that it is gone" if kind == "fix" else
                          f"it is not clearly more frequent under the condition: chance alone gives this {chance(a, n, b, n):.2g} of the time")
 
@@ -54,6 +68,11 @@ def stop(code, text):
     sys.exit(code)
 
 
+def put(path, text):  # whole, or not at all
+    with open(path + ".new", "w") as f: f.write(text)
+    os.replace(path + ".new", path)
+
+
 def main(kind, name, line, limit=600):
     S = os.path.dirname(os.path.realpath(__file__))
     arms = {"fix": ("plain", "fixed"), "condition": ("with", "without")}.get(kind) or stop(2, "fix or condition, NAME, LINE")
@@ -66,14 +85,18 @@ def main(kind, name, line, limit=600):
     for arm in arms:
         if not os.path.exists(f"{S}/{name}-{arm}/clone/.git/break-test-clone"): stop(2, f"NOT RUN: {S}/{name}-{arm}/clone is not a clone made with mkclone")
     os.makedirs(L, exist_ok=True)
-    lock = open(L + "/lock", "w")
-    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError: stop(3, "NOT FINISHED: this count is running")
+    lock = open(L + "/lock", "w")  # the shell of each run has it too: where this script is killed outright, that run can outlive it
+    for _ in range(6):
+        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError: time.sleep(1)
+        else: break
+    else: stop(3, "NOT FINISHED: this count is running, or a run that outlived it is. Wait for it, or end it (endbox, where there is a box)")
     what, said = json.dumps([kind, line, command]), f"{L}/what.json"
-    if not os.path.exists(said): open(said, "w").write(what)
+    if not os.path.exists(said): put(said, what)
     if open(said).read() != what: stop(2, f"NOT RUN: {name} is the name of another count, with another command or LINE: take a new name, and new clones")
-    done, now = L + "/runs.txt", L + "/now.json"  # now: the run that has begun, kept while it has no end; touched each second
-    rows = [r.split() for r in open(done)] if os.path.exists(done) else []
+    done, now, started = L + "/runs.txt", L + "/now.json", L + "/started"  # now: the run that has begun, kept while it has no end, and touched each
+    # second with the time that it has had; started: made in the box, just before the command
+    rows = [r.split() for r in open(done) if r.endswith("\n")] if os.path.exists(done) else []
     runs, longest = [(r[0], int(r[1]), r[2], r[3] == "shown") for r in rows], max([float(r[4]) for r in rows], default=0)
 
     def record(arm, i, end, took):
@@ -85,6 +108,11 @@ def main(kind, name, line, limit=600):
         os.path.exists(now) and os.remove(now)
         longest = max(longest, took)
 
+    def cut():  # the run that was cut short: its arm and number, and the seconds that it had, in all its tries; or None
+        try: arm, i, had = json.load(open(now))
+        except (OSError, ValueError): return None
+        return (arm, i, had) if (arm, i) not in {r[:2] for r in runs} and os.path.exists(started) else None
+
     def kill(p):
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try: os.killpg(p.pid, sig)
@@ -92,50 +120,53 @@ def main(kind, name, line, limit=600):
             try: p.wait(2)
             except subprocess.TimeoutExpired: pass
 
-    def run(arm, i, tries):
-        base, started, waited = f"{L}/{arm}.{i:02d}", L + "/started", 0
+    def run(arm, i, before):
+        base, waited = f"{L}/{arm}.{i:02d}", 0
         with open(L + "/run.sh", "w") as f:
             f.write(f'cd "$BT_S/{name}-{arm}/clone" && fresh 2> "$BT_S/logs/{name}/{arm}.{i:02d}.left" && : > "$BT_S/logs/{name}/started" || exit 125\n'
-                    f"export BT_ARM={arm}\n{command}")
+                    f"exec {lock.fileno()}>&-; unset F FX; export BT_ARM={arm}\n{command}")
         while True:
             if os.path.exists(started): os.remove(started)
-            began = time.time()
-            with open(now, "w") as f: json.dump([arm, i, began, tries], f)
+            put(now, json.dumps([arm, i, before]))
+            began = time.monotonic()  # it does not go on while the machine sleeps
             if os.path.exists(base + ".log"): os.remove(base + ".log")  # a file of its own: what a killed count left running can still write there
             with open(base + ".log", "wb") as log:
                 p = subprocess.Popen(["sh", "-c", '. "$0/layout.sh" && boxed < "$0/logs/$1/run.sh"', S, name], cwd=S, stdin=subprocess.DEVNULL,
-                                     stdout=log, stderr=log, start_new_session=True)
+                                     stdout=log, stderr=log, start_new_session=True, pass_fds=(lock.fileno(),))
                 end = None
                 try:
                     while end is None:
                         try: end = str(p.wait(1))
                         except subprocess.TimeoutExpired:
-                            os.utime(now)
-                            if time.time() - began > limit: end = "none"
+                            put(now, json.dumps([arm, i, before + time.monotonic() - began]))
+                            if time.monotonic() - began > limit: end = "none"
                 finally:
                     if end in (None, "none"): kill(p)
                 if end == "none": log.write(f"\ncount.py: stopped after {limit} seconds: it did not end\n".encode())
-            if os.path.exists(started): return record(arm, i, end, time.time() - began)
+            if os.path.exists(started): return record(arm, i, end, time.monotonic() - began)
             os.remove(now)
             text = "".join(open(f, errors="replace").read() for f in (base + ".log", base + ".left") if os.path.exists(f))
             if "BOX BUSY" not in text or waited > limit: stop(2, f"NOT RUN: {arm}.{i:02d} could not be started:\n{text[-1500:]}")
             if not waited: print("waiting: another box of this run is open", flush=True)
             waited += 2; time.sleep(2)
 
-    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(s, lambda *_: stop(3, "NOT FINISHED: cut short. The same command again goes on from here"))
-    again = {}
-    if os.path.exists(now):  # cut short in a run: was that one that would not have ended?
-        arm, i, began, tries = json.load(open(now))
-        lasted = os.path.getmtime(now) - began
-        if tries > 1 or longest and lasted > max(10, 3 * longest):
-            print(f"{arm}.{i:02d} was cut short {'twice' if tries > 1 else f'after {lasted:.0f} seconds, where no other run took more than {longest:.0f}'}: it counts as one that did not end")
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        if signal.getsignal(s) != signal.SIG_IGN:  # as nohup has it
+            signal.signal(s, lambda *_: stop(3, "NOT FINISHED: cut short. The same command again goes on from here"))
+    again = cut()
+    if again:  # was it one that would not have ended?
+        arm, i, had = again
+        if had > limit or longest and had > max(10, 3 * longest):
+            print(f"{arm}.{i:02d} was cut short after {had:.0f} seconds" + (f", where no other run took more than {longest:.0f}" if longest else "") +
+                  ": it counts as one that did not end")
             record(arm, i, "none", 0)
-        else: again[arm, i] = tries + 1
+            again = None
+        else: print(f"{arm}.{i:02d} was cut short after {had:.0f} seconds, and is run again. In the background, no time limit on a command cuts it")
     for i in range(1, 61):
         left = [arm for arm in arms if (arm, i) not in {r[:2] for r in runs}]
         for arm in random.sample(left, len(left)):
             if judge(runs, kind, *arms): break
-            run(arm, i, again.get((arm, i), 1))
+            run(arm, i, again[2] if again and again[:2] == (arm, i) else 0)
         if judge(runs, kind, *arms): break
         if i == 1 and left: print(f"about {30 * sum(float(r.split()[4]) for r in open(done)) / 60:.0f} minutes for 30 runs of each", flush=True)
         if i == 30 and left: print("30 of each are not enough: 30 more", flush=True)
@@ -146,4 +177,9 @@ def main(kind, name, line, limit=600):
 
 if __name__ == "__main__":
     if len(sys.argv) not in (4, 5): stop(2, "count.py fix|condition NAME LINE [SECONDS] < COMMAND")
-    main(*sys.argv[1:4], *map(int, sys.argv[4:]))
+    if not sys.argv[4:] or sys.argv[4].isdigit():
+        try: main(*sys.argv[1:4], *map(int, sys.argv[4:]))
+        except Exception:  # not status 1, which would be a verdict
+            traceback.print_exc()
+            stop(2, "NOT FINISHED: no verdict, by the error above")
+    stop(2, "SECONDS: a number")

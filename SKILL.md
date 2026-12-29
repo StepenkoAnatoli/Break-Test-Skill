@@ -98,7 +98,7 @@ The whole procedure in the order it is done. `SKILL` is the directory of this fi
 Ask the user and wait for an answer before:
 
 - Any run, the baseline's too, that could reach real external services: deployments, package publishing, production databases, paid APIs, email or messaging. If unsetting an environment variable could make the code fall back to a production URL or real credentials, do not run the probe; record it under *Not probed*, with the variable and what it could reach, and as a remaining risk: nothing was reproduced.
-- Copying a local file with credentials (`.env`) into a clone. Say how many runs will use it (20 to 30 in a standard run, and 60 to 120 more for each failure that comes only in some runs), and, by the names of its variables, what it points at. Prefer test values.
+- Copying a local file with credentials (`.env`) into a clone. Say how many runs will use it (20 to 30 in a standard run), and, by the names of its variables, what it points at. Each count for a failure that comes only in some runs adds 60 to 120. Prefer test values.
 - Any fix that requires a decision the user should own (section 4, step 2).
 - Any single probe, or comparison of counts taken as a whole (section 2), that of a failure that comes only in some runs included, expected to run longer than approximately 15 minutes.
 - The first run on this machine of a project the user has not run here before, unless the machine is disposable: its install scripts, build and tests run with the user's permissions and can write wherever the user can, a clone or not. So too the first run of a change to those scripts, or to what they run, that the user has not seen: read that part of the diff first, and name it when you ask.

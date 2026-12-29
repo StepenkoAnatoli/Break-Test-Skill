@@ -25,7 +25,8 @@ def simulate(kind, first, second, seed):
 
 
 fails = lambda q: lambda rng, past: ("1", True) if rng.random() < q else ("0", False)
-stays = lambda q: lambda rng, past: ("1", True) if any(r[3] for r in past) or rng.random() < q else ("0", False)
+stays = lambda q, p: lambda rng, past: ("1", True) if rng.random() < (p if any(r[3] for r in past) else q) else ("0", False)  # p: how often then
+again = lambda q, p: lambda rng, past: ("1", True) if rng.random() < (p if past and past[-1][3] else q) else ("0", False)  # p: right after one
 
 
 class Judge(unittest.TestCase):
@@ -36,22 +37,27 @@ class Judge(unittest.TestCase):
         for q in (0.02, 0.058, 0.15, 0.5): self.assertLess(self.rate("fix", fails(q), fails(q)), 0.02)
 
     def test_a_real_fix_passes(self):
-        self.assertGreater(self.rate("fix", fails(0.15), fails(0)), 0.94)
-        self.assertGreater(self.rate("fix", fails(0.5), fails(0)), 0.99)
+        self.assertGreater(self.rate("fix", fails(0.15), fails(0)), 0.91)
+        self.assertGreater(self.rate("fix", fails(0.5), fails(0)), 0.97)
+        self.assertEqual(self.rate("fix", fails(1), fails(0), 5), 1)
 
-    def test_a_failure_that_stays_in_the_clone_is_one_event(self):
-        for q in (0.01, 0.02, 0.05): self.assertLess(self.rate("fix", stays(q), stays(q)), 0.01)
-        self.assertLess(self.rate("condition", stays(0.05), stays(0.05)), 0.01)
+    def test_failures_that_depend_on_the_runs_before_are_not_many_events(self):
+        for g in (stays(0.02, 1), stays(0.02, 0.9), stays(0.01, 0.9), again(0.03, 0.8), again(0.02, 0.9)):
+            self.assertLess(self.rate("fix", g, g, 2000), 0.045)
+            self.assertLess(self.rate("condition", g, g, 2000), 0.06)
+        self.assertLess(self.rate("fix", stays(0.05, 0.5), stays(0.05, 0.5)), 0.08)
 
     def test_a_condition(self):
-        self.assertGreater(self.rate("condition", fails(0.4), fails(0)), 0.99)
-        self.assertLess(self.rate("condition", fails(0.3), fails(0.3)), 0.09)
+        self.assertGreater(self.rate("condition", fails(0.4), fails(0)), 0.97)
+        self.assertLess(self.rate("condition", fails(0.3), fails(0.3)), 0.07)
+        self.assertEqual(self.rate("condition", fails(1), fails(0), 5), 1)
 
     def test_what_ends_the_count_at_once(self):
         self.assertEqual(count.judge([("plain", 1, "0", True)], "fix", "plain", "fixed")[0], "VOID")
         for end, shown in (("1", True), ("1", False), ("none", False)):
             self.assertEqual(count.judge([("fixed", 1, end, shown)], "fix", "plain", "fixed")[0], "NOT SHOWN")
         self.assertIsNone(count.judge([("plain", 1, "1", False), ("plain", 2, "none", True)], "fix", "plain", "fixed"))
+        for arm in ("with", "without"): self.assertEqual(count.judge([(arm, 1, "3", False)], "condition", "with", "without")[0], "VOID")
 
 
 class Count(unittest.TestCase):
@@ -72,8 +78,8 @@ class Count(unittest.TestCase):
             self.sh(f'. "{self.S}/layout.sh" && mkclone {name}-{arm}/clone')
             with open(f"{self.S}/{name}-{arm}/clone/t.py", "w") as f: f.write(program)
 
-    def start(self, name, command="python3 -I t.py", kind="fix", line="boom", limit=600):
-        p = subprocess.Popen([sys.executable, "-I", self.S + "/count.py", kind, name, line, str(limit)], env=self.env, cwd=self.d, text=True,
+    def start(self, name, command="python3 -I t.py", kind="fix", line="boom", limit=600, env={}):
+        p = subprocess.Popen([sys.executable, "-I", self.S + "/count.py", kind, name, line, str(limit)], env={**self.env, **env}, cwd=self.d, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         p.stdin.write(command + "\n"); p.stdin.close(); p.stdin = None
         return p
@@ -113,7 +119,7 @@ class Count(unittest.TestCase):
         once = 'import os, sys\nn = len(open(".n").read()) if os.path.exists(".n") else 0\nopen(".n", "a").write("x")\nif n >= 9: sys.exit("boom")\n'
         self.clones("F1", once, "")
         out, rc = self.count("F1")
-        self.assertEqual((rc, "from plain.10 on, every run of plain shows the failure" in out), (1, True), out)
+        self.assertEqual((rc, "it came first in plain.10, and then in 50 of the 50 runs of plain after it, in 1 group in all" in out), (1, True), out)
         self.assertIn("CHANGED IN THE CLONE", Path(f"{self.S}/logs/F1/plain.11.left").read_text())
 
     def test_a_run_that_does_not_end(self):
@@ -141,7 +147,39 @@ class Count(unittest.TestCase):
         self.clones("F1", "", "import os, time\nif os.path.exists('hang'): time.sleep(99)\n")
         p = self.start("F1"); time.sleep(4); open(f"{self.S}/F1-fixed/clone/hang", "w").close(); time.sleep(14); p.kill(); p.wait()
         out, rc = self.count("F1")
+        self.assertEqual((rc, "or a run that outlived it is" in out), (3, True), out)
+        self.sh(f'. "{self.S}/layout.sh"; endbox')
+        out, rc = self.count("F1")
         self.assertEqual((rc, "it counts as one that did not end" in out, "NOT SHOWN: with the fix" in out), (1, True, True), out)
+
+    def test_what_a_run_that_was_cut_short_counts_as(self):
+        for name, had, begun, ends in (("F1", 700, False, False), ("F2", 700, True, True), ("F3", 400, True, False)):  # more than the limit: it did not end
+            self.clones(name, "print('boom')", "")  # the first run of plain ends the count
+            L = Path(f"{self.S}/logs/{name}"); L.mkdir(parents=True)
+            (L / "now.json").write_text(f'["fixed", 1, {had}]')
+            if begun: (L / "started").touch()
+            out, rc = self.count(name)
+            self.assertEqual(("NOT SHOWN: with the fix, fixed.01 did not end" in out, "VOID" in out), (ends, not ends), out)
+
+    def test_a_killed_count_leaves_no_two_runs_at_once(self):
+        for name, env in (("F1", {"BT_BOX": "agreed"}), ("F2", {})):
+            alone = f'import os, sys, time\nbusy = "{self.S}/tmp/busy-{name}"\ntry: os.close(os.open(busy, os.O_CREAT | os.O_EXCL))\n' \
+                    'except OSError: sys.exit("two at once")\ntime.sleep(4); os.remove(busy)\n'
+            self.clones(name, alone, alone)
+            p = self.start(name, env=env); time.sleep(3); p.kill(); p.wait()
+            p = self.start(name, env=env); time.sleep(11); p.terminate(); out = p.communicate()[0]
+            self.assertTrue(self.runs(name) and all(r.split()[2] == "0" for r in self.runs(name)), out + str(self.runs(name)))
+
+    def test_no_verdict_by_an_error(self):
+        self.clones("F1", "print('boom')", "print('boom')")
+        out, rc = self.count("F1", limit="ten")
+        self.assertEqual((rc, "SECONDS" in out), (2, True), out)
+        L = Path(f"{self.S}/logs/F1"); L.mkdir(parents=True); (L / "now.json").write_text(""); (L / "runs.txt").write_text("plain 1 x\n")
+        out, rc = self.count("F1")
+        self.assertEqual((rc, "no verdict, by the error above" in out), (2, True), out)
+        (L / "runs.txt").write_text("plain 1")  # half a line, and an empty now.json: a full disk, or a power cut
+        out, rc = self.count("F1")
+        self.assertEqual((rc, "VOID: " in out), (2, True), out)
 
     def test_another_box_and_two_counts_at_once(self):
         self.clones("F1", FLAKY.format(0.5), FLAKY.format(0))
