@@ -1,6 +1,6 @@
 # Recipes for the environment probes
 
-Each runs in the box, in a clone that is set up, `fresh` first (the two blocks of the count, below, are run outside it, and open it themselves). Words in capitals are the project's own (`PREPARE`, `GENERATOR`), and
+Each runs in the box, in a clone that is set up, `fresh` first (the blocks of the count, below, are run outside it, and open it themselves). Words in capitals are the project's own (`PREPARE`, `GENERATOR`), and
 vitest stands for its test runner. Read the section of the probe you are at.
 
 ## Order and flakiness
@@ -51,11 +51,13 @@ unresolved. No fall in the counts is therefore no proof that there is none: repo
 
 ## A failure that comes only in some runs
 
-One pass, or three, says little about it: a test that fails in 3 of 20 runs passes twice in a row 72% of the time. So count. "The
-same failure" is one with the repro's line of output, but for what changes from run to run (a time, a path, a port, an id).
+One pass, or three, says little about it: a test that fails in 3 of 20 runs passes twice in a row 72% of the time. So count, with
+`count.py`: it runs one command 30 times in each of two clones, and 30 more of each where that is not enough, by turns in a random order,
+each time in a box of its own, and judges. The failure is known by the repro's line of output: `LINE` is a pattern for it (Python's, not
+grep's, and without a `'`) that leaves open what changes from run to run (a time, a path, a port, an id).
 
-**Is it gone with a fix?** Count after the gate and before the commit (SKILL.md, section 4, step 6), in two new clones that differ by the fix alone.
-`F` is a name for this count that no other has, such as the finding's:
+**Is it gone with a fix?** Count after the gate and before the commit (SKILL.md, section 4, step 6), in two new clones that differ by the
+fix alone. `F` is a name for this count that no other has, such as the finding's:
 
 ```sh
 F=F3 FX="$S/fix/clone"  # pinned-branch setup: "$S/probe/clone". The fix is in its files, and not committed yet
@@ -66,46 +68,70 @@ cd "$FX" && export GIT_INDEX_FILE="$S/$F.index" && git read-tree HEAD &&  # an i
 END
 ```
 
-Set both clones up, each with whatever the repro needs changed in its clone (a retry written on the test switched off). Then count, with the
-project's own command for `REPRO`, which ends with the test's own status (no pipe after it, no retry), and for `LINE` a pattern for the line
-of output (an extended regular expression, without a `'`):
+Set both clones up, each with whatever the repro needs changed in its clone (a retry written on the test switched off). Then, with the
+project's own command for `REPRO`, which ends with the test's own status (no pipe after it, no retry):
 
 ```sh
-F=F3 N=1 && export F c && mkdir -p "${S:?}/logs/$F" && mkdir "$S/logs/$F/$N" && {  # 30 more of each: N=2
-  for i in $(seq 1 30); do for c in $(python3 -I -c 'import random; print(*random.sample(["plain", "fixed"], 2))'); do rc=0
-    boxed > "$S/$F.log" 2>&1 <<'END' || rc=$?
-cd "$S/$F-$c/clone" && unset F c && fresh && REPRO
+python3 -I "$S/count.py" fix F3 'LINE' <<'END'
+REPRO
 END
-    mv "$S/$F.log" "$S/logs/$F/$N/$c.$i.rc$rc"; done; done
-  (cd "$S/logs/$F" && for c in plain fixed; do echo "$c: $(ls ./* | grep -c "^${c}[.]") runs, $(ls ./* | grep -c "^${c}[.].*[.]rc0$") passed," \
-    "$(grep -rlE -e 'LINE' . | grep -c "/${c}[.]") show the failure, $(grep -rlE -e 'LINE' . | grep -c "/${c}[.].*[.]rc0$") of them passed"; done); }
 ```
 
-The count is passed when all 30 runs of `fixed` passed and none of them shows the failure, and at least 5 of the 30 runs of `plain` show it.
-With fewer than 5, do 30 more of each, once: all 60 of `fixed` passed without it, and at least 5 of the 60 of `plain` show it. A run that
-shows the failure and passed all the same means that `REPRO` hides it: correct it, and count again under another name. Where the count may
-outlast the time limit on your commands, run it in the background. One that was cut short is void: `mv "$S/logs/F3" "$S/logs/F3-void"`, and
-count again from the start.
+Run it in the background where it can outlast the time limit on your commands; the same command goes on with a count that was cut short. A
+run that takes more than 10 minutes is stopped, as one that does not end (a number of seconds after `LINE` sets another limit). Without a
+box, it ends after each run what that run left in its process group; what started a session of its own stays: look for it after the count
+(SKILL.md, *Where the box cannot be made*). Where the 60 runs, or the 120 that it can come to, would take more than about 15 minutes, ask
+first (SKILL.md, *Decisions that are the user's*): without a yes, make the patch with the first block all the same, report the failure with
+the counts that there are, and leave the fix out. The verdict:
 
-Otherwise nothing is shown: the failure came with the fix, or too seldom without it, or a run of `fixed` failed in another way. Leave the
-fix out then: `boxed git -C "${S:?}/fix/clone" apply -R "$S/F3.patch"` takes it out of the clone (pinned-branch setup: `probe/clone`), and a
-copy of the patch goes with the report, with both counts and the line of output. A failure that never came a second time is reported as seen
-once in N runs. Where the runs would take more than about 15 minutes in all, ask first (SKILL.md, *Decisions that are the user's*). Without
-a yes, report the failure with the counts that there are, and leave the fix out.
+- `SHOWN`: all runs with the fix passed, and at least 5 without it show the failure. The count is passed.
+- `NOT SHOWN`: a run with the fix failed or did not end, or the failure came too seldom without it. Take the fix out of the clone
+  (pinned-branch setup: `probe/clone`; where the patch does not apply, since the gate rewrote one of its files, reset the clone as
+  `pinned-branch.md` does):
+  `boxed git -C "${S:?}/fix/clone" apply -R "$S/F3.patch"`.
+  A copy of the patch goes with the report, with both counts and the line of output. A failure that never came a second time is reported as
+  seen once in N runs.
+- `NOT SHOWN`, since the failure seems to depend on what the runs before left: those are not as many events as runs that show it. Find what
+  the first run that failed left, before the fix is taken out: `ARM.NN.files` lists what had changed in the clone when that run began, so
+  look at what the next run's list has more, and then at the files that every run rewrites. Have the command remove it first, and count
+  again under another name. Where the failure comes whenever that is there, it is not one of only some runs: judge it by single runs
+  (SKILL.md, section 4), with that in place. Where nothing is found, leave the fix out, as above.
+- `VOID`: the command hides the failure, or `LINE` is wrong; the verdict says which run shows it. Correct it, and count again under another
+  name.
 
-**Does a probe's condition cause it?** The same count on the untouched code, under a name of its own: the two `mkclone` alone, no patch, and
-the condition in the runs of `plain` only (a variable, for example, by a line before the `cd`: `[ "$c" = fixed ] || export TZ=Asia/Tokyo`).
-It does where the failure comes less often without it than chance explains, by the test above: `weakened`, with the runs that show the
-failure under the condition as A, and those without it as B.
+The counts name the runs that failed in another way. Look at those without the fix: where it is the same failure in other words, `LINE` is
+too narrow; another one is a finding of its own.
+
+**Does a probe's condition cause it?** Make and set up `TZ-with/clone` and `TZ-without/clone`, both of the untouched code, and bring the
+condition about in the first alone:
+
+```sh
+python3 -I "$S/count.py" condition TZ 'LINE' <<'END'
+[ "$BT_ARM" = without ] || export TZ=Asia/Tokyo
+REPRO
+END
+```
+
+`SHOWN` says that the failure comes more often under the condition than chance explains (it says so of a condition that does nothing about 5
+times in 100). Where the probe has a mechanism of its own (a shim, a wrapper), it is in both, and only what it does is missing in `without`.
+Whether the probe's setup is at fault is the same count, with the condition in both and the setup corrected in `without`: `SHOWN` is then a
+probe defect. `NOT SHOWN` says that the condition is not shown to be the cause. Where a mechanism is in both, count once more with the
+mechanism in `with` alone, and the condition in neither: `SHOWN` is then the mechanism's failure, a probe defect. What is left is an
+intermittent failure of the project's (section 2), reported with its rate. A run that fails in another way makes the count `VOID`: it may
+not have come as far as the failure.
 
 What the count of a fix shows: a fix that does nothing passes about 1 time in 100, and a real fix for a failure that comes in 15% of the
-runs passes 96 times in 100 (computed exactly). The two take turns in a random order, since a failure can come in every second run, by what
-the run before left in `/tmp` or the home. Such a failure can also come in a run of `fixed` by what one of `plain` left: then a real fix is
-not shown, and is left out. So it is for a failure that needs what an earlier run left running, since each box ends what was started in it.
-The count does not show that the failure can never come: after 30 clean runs, one that is left in up to 10% of the runs is not excluded,
-after 60 one in up to 5%. The report says so. If the same failure comes in any later run with the fix, the gate's or the final one's, the
-fix is no longer verified: revert its commit, as after a recheck that fails, and report it with those left out. Section 2's rule for
-intermittent failures is not for the test that the fix was made for.
+runs passes 93 times in 100 (by simulation, for runs that do not depend on one another). Where the failure stays in the clone for some runs,
+or comes again right after itself, a fix that does nothing passes up to about 14 times in 100, and a condition that does nothing is taken
+for the cause up to about 16 times in 100 (the worst of the patterns tried): say so where the clone's own state can bring the failure back.
+The random order is for a failure that comes in every second run, by what the run before left in `/tmp` or the home. Such a failure can also
+come with the fix, by what a run without it left; and one that needs what an earlier run left running does not come at all, since what a run
+started is ended after it: a real fix is then not shown, and is left out. No count shows that the failure can never come. `SHOWN` names the
+rate that it does not exclude, and the report repeats it. If the same failure comes in any later run with the fix, the gate's or the final
+one's, the fix is no longer verified: revert its commit, as after a recheck that fails, and report it with those left out. Section 2's rule
+for intermittent failures is not for the test that the fix was made for.
+
+Script: `scripts/count.py`
 
 ## Timezone, locale, bare environment, limits
 
