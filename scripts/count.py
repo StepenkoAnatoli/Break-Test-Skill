@@ -5,6 +5,7 @@
 #   condition: $S/NAME-with/clone and $S/NAME-without/clone, both of the untouched code. COMMAND reads which one it is in from BT_ARM
 #     (with, without), and brings the condition about in `with` alone
 #   SECONDS (600): a run that takes longer is stopped, and counts as one that did not end, which its log then says
+# count.py end NAME: ends the run that outlived a count which was killed outright
 # NAME is one count's own. The same command again goes on with a count that was cut short, and repeats the verdict of one that was not.
 # In $S/logs/NAME: runs.txt, a log for each run, and the files that had changed in its clone when it began (.files)
 # Exit: 0 SHOWN; 1 NOT SHOWN; 2 VOID, or it could not go on; 3 NOT FINISHED
@@ -60,7 +61,7 @@ def tally(runs, arms):
         of = [r for r in runs if r[0] == arm]
         other = [f"{arm}.{r[1]:02d}" for r in of if r[2] != "0" and not r[3]]
         print(f"{arm}: {len(of)} runs, {sum(r[2] == '0' for r in of)} passed, {sum(r[3] for r in of)} show the failure, {len(other)} failed in another way",
-              "(" + " ".join(other[:5]) + ")" if other else "")
+              "(" + " ".join(other) + ")" if other else "")
 
 
 def stop(code, text):
@@ -70,6 +71,26 @@ def stop(code, text):
 
 # the shell around each run. Without a box, its last command ends what the run left in the process group, and itself: while it runs, the group is its own
 OUTER = """. "$0/layout.sh" && { boxed < "$0/logs/$1/run.sh"; echo "$?" > "$0/logs/$1/ended"; [ "${BT_BOX-}" != agreed ] || kill -KILL 0; }"""
+
+
+def outlived(S, name):  # the group of a run of this count whose count.py is gone; 0 where that is still there; None where ps does not say
+    try: said = subprocess.run(["ps", "-ww", "-e", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "args="], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL).stdout
+    except OSError: return None
+    rows = [r for r in (x.split(None, 3) for x in said.decode(errors="replace").splitlines()) if len(r) == 4]
+    args = {r[0]: r[3] for r in rows}
+    for pid, parent, group, a in rows:
+        if pid == group and "/layout.sh" in a and a.endswith(f" {S} {name}"):  # the shell around the run
+            return 0 if re.search(r"(^|[ /])count[.]py ", args.get(parent, "")) else int(pid)
+
+
+def end(name):  # a number that was printed before could be another process's by now: so it looks, and ends what it sees at once
+    S = os.path.dirname(os.path.realpath(__file__))
+    left = outlived(S, name)
+    try: left and os.killpg(left, signal.SIGKILL)
+    except ProcessLookupError: left = None  # it ended by itself just now
+    stop(0 if left else 2, "ENDED. The command of the count goes on with it" if left else "NOTHING ENDED: " + (
+        "ps shows no run of this count that has outlived it" if left is None else "its count.py is still running: stop that"))
 
 
 def put(path, text):  # whole, or not at all
@@ -94,7 +115,10 @@ def main(kind, name, line, limit=600):
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError: time.sleep(1)
         else: break
-    else: stop(3, "NOT FINISHED: this count is running, or a run that outlived it is. Wait for it, or end it (endbox, where there is a box)")
+    else:
+        left = outlived(S, name)
+        stop(3, "NOT FINISHED: " + (f"a run of this count has outlived it. Wait for it, or end it: python3 -I \"$S/count.py\" end {name}" if left else
+                                    "this count is running" + (", or a run that outlived it is" if left is None else "")))
     what, said = json.dumps([kind, line, command]), f"{L}/what.json"
     if not os.path.exists(said): put(said, what)
     if open(said).read() != what: stop(2, f"NOT RUN: {name} is the name of another count, with another command or LINE: take a new name, and new clones")
@@ -108,6 +132,8 @@ def main(kind, name, line, limit=600):
     def record(arm, i, end, took):
         nonlocal longest
         log = f"{L}/{arm}.{i:02d}.log"
+        if end == "none":
+            with open(log, "a") as f: f.write(f"\ncount.py: it did not end in {limit} seconds, or was cut short after far longer than the others\n")
         shown = os.path.exists(log) and any(pattern.search(x) for x in open(log, errors="replace"))
         runs.append((arm, i, end, shown))
         with open(done, "a") as f: f.write(f"{arm} {i} {end} {'shown' if shown else '-'} {took:.1f}\n")
@@ -123,6 +149,10 @@ def main(kind, name, line, limit=600):
         said = open(ended).read().strip() if os.path.exists(ended) else ""
         return said if said.isdigit() else None
 
+    asked = []  # the signals to stop that have come. A handler that stopped by itself could do so between two steps that belong together
+    def check():
+        if asked: stop(3, "NOT FINISHED: cut short. The same command again goes on from here")
+
     def kill(p):  # before the wait: once its leader has been waited for, the group's number can come to be another's
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try: os.killpg(p.pid, sig)
@@ -131,6 +161,7 @@ def main(kind, name, line, limit=600):
         p.wait()
 
     def run(arm, i, before):
+        check()
         base, waited = f"{L}/{arm}.{i:02d}", 0
         with open(L + "/run.sh", "w") as f:
             f.write(f'cd "$BT_S/{name}-{arm}/clone" && l="$BT_S/logs/{name}" && fresh 2> "$l/{arm}.{i:02d}.left" && {{ [ ! -e .git/break-test-ran.left ] ||\n'
@@ -147,31 +178,34 @@ def main(kind, name, line, limit=600):
                                      start_new_session=True, pass_fds=(lock.fileno(),))
                 end = None
                 try:
-                    while end is None:
+                    while end is None and not asked:
                         try: end = str(p.wait(1))
                         except subprocess.TimeoutExpired:
                             put(now, json.dumps([arm, i, before + time.monotonic() - began]))
                             if time.monotonic() - began > limit: end = "none"
                 finally:
-                    if end in (None, "none"): kill(p)
-                if end == "none": log.write(f"\ncount.py: stopped after {limit} seconds: it did not end\n".encode())
-            if end != "none": end = status() or end
-            if os.path.exists(started): return record(arm, i, end, time.monotonic() - began)
+                    if p.returncode is None: kill(p)
+            if end is None: check()
+            if os.path.exists(started):
+                if end != "none": end = status()
+                if end is None: stop(3, f"NOT FINISHED: how {arm}.{i:02d} ended could not be written down. Is the disk full, or does the command end its own process group? The same command again goes on from here")
+                return record(arm, i, end, time.monotonic() - began)
             os.remove(now)
             text = "".join(open(f, errors="replace").read() for f in (base + ".log", base + ".left") if os.path.exists(f))
-            if "BOX BUSY" not in text or waited > limit: stop(2, f"NOT RUN: {arm}.{i:02d} could not be started:\n{text[-1500:]}")
+            if "BOX BUSY" not in text or waited > limit: stop(2, f"NOT RUN: {arm}.{i:02d} " + (
+                f"did not come to the command in {limit} seconds" if end == "none" else "could not be started") + f":\n{text[-1500:]}")
             if not waited: print("waiting: another box of this run is open", flush=True)
-            waited += 2; time.sleep(2)
+            waited += 2; time.sleep(2); check()
 
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGQUIT):  # one that is ignored here (nohup, or & in a script) is caught and does
         # nothing: the runs would have it ignored too, and a test of the project's can send it
-        signal.signal(s, (lambda *_: None) if signal.getsignal(s) == signal.SIG_IGN else
-                      (lambda *_: stop(3, "NOT FINISHED: cut short. The same command again goes on from here")))
+        signal.signal(s, (lambda *_: None) if signal.getsignal(s) == signal.SIG_IGN else (lambda *_: asked.append(1)))
     again = cut()
     if again:  # was it one that would not have ended?
         arm, i, had = again
-        if status() not in (None, "137"):  # it outlived this script, and ended by itself: 137 is what endbox gives
-            record(arm, i, status(), had)
+        if status() and int(status()) < 128:  # it outlived this script, and ended by itself. From 128 on a signal ended it: whose, is not known
+            took = os.path.getmtime(ended) - os.path.getmtime(started)
+            record(arm, i, "none" if took > limit else status(), took)
             again = None
         elif had > limit or longest and had > max(10, 3 * longest):
             print(f"{arm}.{i:02d} was cut short after {had:.0f} seconds" + (f", where no other run took more than {longest:.0f}" if longest else "") +
@@ -193,7 +227,8 @@ def main(kind, name, line, limit=600):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (4, 5): stop(2, "count.py fix|condition NAME LINE [SECONDS] < COMMAND")
+    if len(sys.argv) == 3 and sys.argv[1] == "end": end(sys.argv[2])
+    if len(sys.argv) not in (4, 5): stop(2, "count.py fix|condition NAME LINE [SECONDS] < COMMAND, or count.py end NAME")
     if not sys.argv[4:] or sys.argv[4].isdigit():
         try: main(*sys.argv[1:4], *map(int, sys.argv[4:]))
         except Exception:  # not status 1, which would be a verdict

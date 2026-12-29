@@ -53,8 +53,8 @@ unresolved. No fall in the counts is therefore no proof that there is none: repo
 
 One pass, or three, says little about it: a test that fails in 3 of 20 runs passes twice in a row 72% of the time. So count, with
 `count.py`: it runs one command 30 times in each of two clones, and 30 more of each where that is not enough, by turns in a random order,
-each time in a box of its own, and judges. The failure is known by the repro's line of output: `LINE` is a pattern for it (Python's, not
-grep's, and without a `'`) that leaves open what changes from run to run (a time, a path, a port, an id).
+each time in a box of its own (where there is one), and judges. The failure is known by the repro's line of output: `LINE` is a pattern for
+it (Python's, not grep's, and without a `'`) that leaves open what changes from run to run (a time, a path, a port, an id).
 
 **Is it gone with a fix?** Count after the gate and before the commit (SKILL.md, section 4, step 6), in two new clones that differ by the
 fix alone. `F` is a name for this count that no other has, such as the finding's:
@@ -77,12 +77,14 @@ REPRO
 END
 ```
 
-Run it in the background where it can outlast the time limit on your commands; the same command goes on with a count that was cut short. A
-run that takes more than 10 minutes is stopped, as one that does not end (a number of seconds after `LINE` sets another limit). Without a
-box, it ends after each run what that run left in its process group; what started a session of its own stays: look for it after the count
-(SKILL.md, *Where the box cannot be made*). Where the 60 runs, or the 120 that it can come to, would take more than about 15 minutes, ask
-first (SKILL.md, *Decisions that are the user's*): without a yes, make the patch with the first block all the same, report the failure with
-the counts that there are, and leave the fix out. The verdict:
+Run it in the background where it can outlast the time limit on your commands; the same command goes on with a count that was cut short.
+Where the count was killed outright and a run outlived it, it says so, with the command that ends that run. A run that takes more than 10
+minutes is stopped, as one that does not end (a number of seconds after `LINE` sets another limit). Without a box, it ends after each run
+what that run left in its process group; what left that group (for a group or a session of its own) stays: look for it after the count
+(SKILL.md, *Where the box cannot be made*), and where there is something, count again under another name, with a command that ends it. Where
+the 60 runs, or the 120 that it can come to, would take more than about 15 minutes, ask first (SKILL.md, *Decisions that are the user's*):
+without a yes, make the patch with the first block all the same, report the failure with the counts that there are, and leave the fix out.
+The verdict:
 
 - `SHOWN`: all runs with the fix passed, and at least 5 without it show the failure. The count is passed.
 - `NOT SHOWN`: a run with the fix failed or did not end, or the failure came too seldom without it. Take the fix out of the clone
@@ -100,7 +102,7 @@ the counts that there are, and leave the fix out. The verdict:
   name.
 
 The counts name the runs that failed in another way. Look at those without the fix: where it is the same failure in other words, `LINE` is
-too narrow; another one is a finding of its own.
+too narrow: widen it, and count again under another name, in new clones. A different failure is a finding of its own.
 
 **Does a probe's condition cause it?** Make and set up `TZ-with/clone` and `TZ-without/clone`, both of the untouched code, and bring the
 condition about in the first alone:
