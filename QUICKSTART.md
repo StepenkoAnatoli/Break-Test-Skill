@@ -1,35 +1,39 @@
-# Break Test — Quick Start
+# Break Test: quick start
 
-Break Test is a coding-agent skill for finding realistic ways a project's build and test suite can fail, reproducing each failure, and making only small fixes that are verified against the original baseline.
+## 1. Install and ask
 
-## What it does
+Install the whole folder as the [README](README.md#install) says. Then open your project in the agent and ask:
 
-1. **Isolates the work.** Uses a separate Git worktree and branch by default so probes do not disturb the user's checkout.
-2. **Maps the build.** Records the toolchain, CI commands, services, and the commands that define the project's build/test gate.
-3. **Records a baseline.** Runs the untouched gate three times to distinguish existing failures from regressions.
-4. **Probes realistic failure modes.** Checks clean-checkout behavior, lockfile/install integrity, generated-code drift, toolchain and configuration assumptions, test order and flakiness, timezone/locale/platform behavior, network access, permissions, resource limits, and dependency health.
-5. **Reproduces before reporting.** A suspected issue is not presented as a confirmed finding until a command reproduces it and its output is observed.
-6. **Applies minimal fixes.** Each candidate fix is checked against its reproduction and the baseline. Fixes that weaken tests or make the gate less trustworthy are not retained.
-7. **Reports the evidence.** The report includes commands, observed output, findings, applied/rejected fixes, remaining risks, and probes that were not run.
+> Break-test this pull request.
 
-## Run it
+## 2. What you will be asked
 
-1. Add the complete `SKILL.md` to your coding agent's skills directory or make it available to the agent using that tool's skill-loading mechanism.
-2. Open the target repository in an agent that has shell and file access.
-3. Ask the agent: **“Run Break Test on this project.”**
-4. Review the isolation plan and answer any confirmation questions. In particular, the skill requires confirmation before probes that could contact real external services, unusually long probes, or work on a project without version control.
-5. Review the final evidence report and each separate fix commit.
+The agent first reads how your project is built. Before it runs anything of yours, it asks in one message for what it needs. It asks only what applies:
 
-## Important safety and trust boundaries
+- May it run this project's install scripts and tests here, if you have not run them on this machine before?
+- May it copy a local `.env` into the clones? Test values are better than real ones.
+- May it run steps that use Docker, or a service of yours that is already running?
+- May a run go ahead that could reach a real service: a deployment, a production database, a paid API, email?
+- Where the protected environment cannot be made (macOS, most containers): may it run at all?
 
-- The default workflow keeps probes and fixes in an isolated worktree; the user's checkout is not the test playground.
-- Local-only files such as `.env` and credentials are not copied without confirmation and must never be committed.
-- Probes that may reach deployments, production databases, paid APIs, publishing systems, email, or messaging require explicit approval.
-- A green test run alone does not prove a suspected issue was fixed. The reproduction must pass too.
-- The skill does not claim exhaustive coverage. Skipped probes and unverified risks are reported explicitly.
+Without an answer it leaves that part out and says so.
 
-## Compatibility
+## 3. What happens
 
-The skill is designed for coding agents with shell and file access. Git is required for the default workflow; a non-Git fallback is documented in the full skill.
+1. **Start.** It notes the exact commit under test, and makes a working directory outside your project.
+2. **Baseline.** Your build and tests run two or three times, unchanged, to see what fails already.
+3. **Probes.** The agent changes one condition at a time. It checks each failure again with the probe itself corrected, so that you do not get blamed for the probe's own faults.
+4. **Claims.** For a change in behaviour, a second reader looks for ways in which it could be wrong. The agent tries each one.
+5. **Fixes.** The agent tries each small fix against its failure, then against your build and tests, and once more in a new clone.
+6. **Final run** in a new clone. Then the agent looks at your own copy: nothing of the run may be left in it.
 
-**Use the full `SKILL.md` as the source of truth.** This quick start is an introduction, not a replacement for the complete procedure.
+## 4. What you get
+
+- **A report:** each finding with its command, what is fixed, what was not tried, and which risks are left for you to decide.
+- **A branch `break-test/DATE`** in your repository with one commit for each fix. Your current branch and your files are not changed. To look at it: `git diff main...break-test/DATE`. To throw it away: `git branch -D break-test/DATE`.
+
+Some fixes need your decision: a new dependency, a version change, another behaviour, a security setting. The agent describes these in the report and does not make them.
+
+Some sessions may use one branch only. Then the fixes go on that branch, each as a commit of its own, and never over a file that you have changed.
+
+This page is a summary. `SKILL.md` is the source of truth.

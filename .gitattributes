@@ -1,0 +1,2 @@
+# The skill's scripts are run as they are: keep them LF on every checkout, whatever core.autocrlf says
+* text=auto eol=lf
